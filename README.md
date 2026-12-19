@@ -2,7 +2,7 @@
 
 用浏览器放映 Beamer 和 PDF。观众看幻灯片，演讲者可以查看下一页、逐页讲稿和计时。
 
-[打开 Eliune](https://liyangalbert.github.io/Eliune/) · [Windows 免安装版](https://liyangalbert.github.io/Eliune/Eliune-0.3.0-x64.exe) · [示例讲稿](tests/orpheus.md)
+[打开 Eliune](https://liyangalbert.github.io/Eliune/) · [Windows 免安装版](https://liyangalbert.github.io/Eliune/Eliune-0.3.1-x64.exe) · [示例讲稿](tests/orpheus.md)
 
 ## 开始使用
 

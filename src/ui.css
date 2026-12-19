@@ -2647,20 +2647,19 @@ body[data-theme="dark"] #modal.type-panel {
   flex-wrap: wrap;
   font-size: 13px;
 }
-.import-panel select, #modal.import-panel input#firstPage {
+#modal.import-panel input#firstPage {
   box-shadow: none;
   border: 0;
-  padding: 7px 9px;
+  padding: 7px 6px;
   font-size: 13px;
   color: var(--text);
-}
-#modal.import-panel input#firstPage {
-  width: 56px;
+  width: 51px;
+  height: 34px;
   margin: 0 1px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-#startLabel {white-space: nowrap}
+#startLabel {display:inline-flex; gap:3px; align-items:center; white-space:nowrap; font-size:13px}
 #importHint {
   display:flex;
   align-items:center;
@@ -2725,7 +2724,106 @@ body[data-theme="dark"] #modal.type-panel {
   line-height:1.62;
 }
 #modal.import-panel #actions {padding-top:4px}
-#strategy {margin-right:auto}
+.import-choice {
+  height: 35px;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  background: var(--soft);
+  box-shadow: var(--button);
+  border-radius: 11px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 520;
+  white-space: nowrap;
+}
+.import-choice:is(:hover, [aria-expanded="true"]) {
+  color: var(--blue);
+  box-shadow: var(--button), 0 4px 12px -6px #24466b36;
+}
+.import-choice svg.ic { width: 16px; height: 16px; stroke-width: 1.75; color: var(--blue) }
+.import-choice svg.ic:last-child {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  transition: transform .2s var(--ease), color .16s;
+  margin-left: 2px;
+}
+.import-choice[aria-expanded="true"] svg.ic:last-child {
+  transform: rotate(-180deg);
+  color: var(--blue);
+}
+#headingLevel { padding-inline:10px 8px; gap:3px; font-variant-numeric:tabular-nums }
+.import-options {
+  position: absolute;
+  z-index: 5;
+  padding: 6px;
+  width: 202px;
+  max-width: calc(100% - 20px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 1px 4px #122b4c12, 0 8px 22px -5px #14243d24, 0 22px 46px -14px #14294429;
+  user-select: none;
+  --lift: 4px;
+}
+#strategyList { width: 184px }
+#headingLevelList { width: 100px }
+.import-options[data-side="top"] { transform-origin: bottom left }
+.import-options[data-side="bottom"] { transform-origin: top left; --lift: -4px }
+.import-options [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 37px;
+  padding: 0 10px 0 12px;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: 10px;
+  line-height: 1.35;
+  transition: color .12s, background-color .12s;
+}
+.import-options .new-group {margin-top:5px}
+.import-options .ic {width:16px; height:16px; stroke-width:1.8; color:var(--muted)}
+.import-options .ic:last-child {
+  opacity: 0;
+  margin-left: auto;
+  color: var(--blue);
+  stroke-width: 2.35;
+}
+.import-options [aria-selected="true"] {
+  font-weight: 580;
+  color: var(--blue);
+  background-color: color-mix(in srgb, var(--blue) 9%, transparent);
+}
+.import-options [aria-selected="true"] .ic { color: var(--blue); opacity: 1 }
+.import-options [aria-selected="false"].hover { background-color: var(--hover); color: var(--fg) }
+.import-options [role="option"]:active {background-color: var(--focus)}
+body[data-theme="dark"] .import-options {
+  background: color-mix(in srgb, var(--bg) 93%, white);
+  box-shadow: 0 1px 3px #0003,0 14px 44px -9px #0009;
+}
+body[data-theme="dark"] .import-options [aria-selected="true"] {
+  background-color: color-mix(in srgb, var(--blue) 14%, transparent);
+}
+@media(prefers-reduced-motion:no-preference) {
+  .import-options[data-side] { animation: open-choice .16s var(--ease) }
+  @keyframes open-choice {
+    from {opacity:0; transform:translateY(var(--lift)) scale(.985)}
+    to {opacity:1; transform:none}
+  }
+}
+@media(max-width:845px) {
+  .import-controls { gap:6px }
+  .import-choice { gap:5px; padding-inline:9px }
+  #startLabel {gap:1px}
+  #modal.import-panel input#firstPage {width:44px; padding:7px 5px}
+  .import-grid { gap: 14px }
+}
+
 #toast button {
   pointer-events: auto;
   padding: 0 0 0 16px;
@@ -2734,10 +2832,6 @@ body[data-theme="dark"] #modal.type-panel {
   font-weight:620;
 }
 #toast button:hover {color:white}
-@media(max-width: 845px) {
-  .import-grid { gap: 14px }
-  .import-panel select, #modal.import-panel input#firstPage {padding:7px 5px}
-}
 @media(max-width:680px) {
   .import-grid {grid-template-columns:1fr; gap:5px}
   .import-grid > section {height: max(205px,29vh)}

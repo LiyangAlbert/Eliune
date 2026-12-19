@@ -201,3 +201,31 @@ test('import and undo protect manual changes, empty pages, and durations', () =>
 test('short header-only notes keep text while longer sections use the body', () => {
   expectPages('## 第1页：开场白。\n## 第2页：背景\n讲解。',{1:'开场白。',2:'讲解。'});
 });
+
+const choicePosition = vm.runInNewContext(
+  source.slice(source.indexOf('function choicePosition('), source.indexOf('function importChoice(')) +
+  '\nchoicePosition'
+);
+test('import menu opens above a low control and stays inside the right edge', () => {
+  const box = { left: 80, top: 50, bottom: 650, width: 670 };
+  const rect = choicePosition(box, { left: 615, top: 550, bottom: 585 }, 202, 281);
+  assert.equal(rect.up, true);
+  assert.equal(rect.top + 281 + 7, 550 - box.top);
+  assert.equal(rect.left + 202, box.width - 10);
+});
+test('import menu flips below a high control', () => {
+  const box = { left: 100, top: 110, bottom: 590, width: 570 };
+  const rect = choicePosition(box, { left: 126, top: 148, bottom: 183 }, 202, 281);
+  assert.equal(rect.up, false);
+  assert.equal(rect.top, 183 - box.top + 7);
+  assert.equal(rect.left, 26);
+  assert.ok(rect.space >= 281);
+});
+test('short dialogs constrain the import menu so options can scroll', () => {
+  const box = { left: 100, top: 100, bottom: 350, width: 490 };
+  const rect = choicePosition(box, { left: 105, top: 240, bottom: 275 }, 202, 281);
+  assert.equal(rect.up, true);
+  assert.equal(rect.left, 10);
+  assert.equal(rect.top, 10);
+  assert.equal(rect.space, 123);
+});

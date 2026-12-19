@@ -189,6 +189,7 @@ document.addEventListener("pointerdown", (e) => {
   if (!m.contains(e.target) && !m.anchor?.contains(e.target)) closeMenu();
 });
 function modal(title, html, actions = [], cls = "") {
+  closeChoice();
   closeMenu();
   let m = $("modal");
   m.className = cls + (show && prefs.showDark ? " night" : "");
@@ -206,6 +207,7 @@ function modal(title, html, actions = [], cls = "") {
   $("body").scrollTop = 0;
 }
 function dismiss() {
+  closeChoice();
   if ($("modal").open) {
     if ($("modal").contains(document.activeElement))
       document.activeElement.blur();
@@ -217,7 +219,8 @@ function dismiss() {
 click("close", dismiss);
 $("modal").addEventListener("cancel", (e) => {
   e.preventDefault();
-  dismiss();
+  if (openChoice) closeChoice();
+  else dismiss();
 });
 $("modal").onpointerdown = (e) => {
   if (e.target === $("modal")) {
@@ -1879,6 +1882,149 @@ async function copyImage() {
     toast("浏览器无法复制图片，已改为下载");
   }
 }
+// The dialog is in the top layer. Keep its listbox inside it, outside the scrolling body.
+let openChoice = null;
+function closeChoice() {
+  if (!openChoice) return;
+  const { trigger, popup, dispose } = openChoice;
+  openChoice = null;
+  dispose();
+  popup.remove();
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.removeAttribute("aria-activedescendant");
+  trigger.removeAttribute("aria-controls");
+}
+function choicePosition(box, anchor, width, height) {
+  const inset = 10, gap = 7;
+  const above = anchor.top - box.top - inset - gap;
+  const below = box.bottom - anchor.bottom - inset - gap;
+  const up = above >= height || above >= below;
+  const space = Math.max(0, up ? above : below);
+  return {
+    left: Math.max(inset, Math.min(anchor.left - box.left, box.width - inset - width)),
+    top: up ? anchor.top - box.top - gap - Math.min(space, height) : anchor.bottom - box.top + gap,
+    space, up,
+  };
+}
+function importChoice(id, options) {
+  const trigger = $(id);
+  const dialog = $("modal");
+  const label = trigger.getAttribute("aria-label");
+  function update(values, value) {
+    options = values;
+    const item = options.find(row => row[0] === value) || options[0];
+    if (!item) return;
+    const [key, name, icon] = item;
+    trigger.value = key;
+    trigger.innerHTML = (icon ? ic(icon) : "") + "<span>" + esc(name) + "</span>" + ic("chevron-down");
+  }
+  function open() {
+    if (openChoice?.trigger === trigger) return;
+    closeChoice();
+    const popup = document.createElement("div");
+    popup.id = id + "List";
+    popup.className = "import-options";
+    popup.setAttribute("role", "listbox");
+    popup.setAttribute("aria-label", label);
+    popup.innerHTML = options.map(([key, name, icon, group], i) =>
+      `<div id="${id}Item${i}" role="option" data-index="${i}" aria-selected="${key === trigger.value}"${group ? ' class="new-group"' : ""}>
+        ${icon ? ic(icon) : ""}<span>${esc(name)}</span>${ic("check")}
+      </div>`
+    ).join("");
+    dialog.append(popup);
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.setAttribute("aria-controls", popup.id);
+    trigger.focus({ preventScroll:true });
+    const rows = Array.from(popup.children);
+    let index = -1;
+    function highlight(i, scroll) {
+      if (i < 0 || i >= rows.length) return;
+      rows[index]?.classList.remove("hover");
+      index = i;
+      const row = rows[index];
+      row.classList.add("hover");
+      trigger.setAttribute("aria-activedescendant", row.id);
+      if (scroll) {
+        const y = row.offsetTop;
+        const end = y + row.offsetHeight + 6;
+        if (y - 6 < popup.scrollTop) popup.scrollTop = y - 6;
+        else if (end > popup.scrollTop + popup.clientHeight) popup.scrollTop = end - popup.clientHeight;
+      }
+    }
+    function choose(i) {
+      const key = options[i][0];
+      closeChoice();
+      if (trigger.value !== key) {
+        update(options, key);
+        trigger.dispatchEvent(new Event("change", { bubbles:true }));
+      }
+      trigger.focus({ preventScroll:true });
+    }
+    function position() {
+      if (!trigger.isConnected || trigger.hidden) return closeChoice();
+      const anchor = trigger.getBoundingClientRect();
+      const bounds = dialog.getBoundingClientRect();
+      const rect = choicePosition(bounds, anchor, popup.offsetWidth, popup.scrollHeight);
+      if (rect.space < 48) return closeChoice();
+      popup.style.maxHeight = rect.space + "px";
+      popup.style.left = rect.left + "px";
+      popup.style.top = rect.top + "px";
+      popup.dataset.side = rect.up ? "top" : "bottom";
+    }
+    const events = new AbortController();
+    const {signal} = events;
+    function keydown(e) {
+      if (e.isComposing || e.ctrlKey || e.metaKey) return;
+      switch (e.key) {
+        case "Escape": closeChoice(); break;
+        case "Tab": closeChoice(); return;
+        case "Enter": case " ": choose(index); break;
+        case "ArrowDown": highlight(Math.min(index + 1, rows.length - 1), true); break;
+        case "ArrowUp": highlight(Math.max(index - 1, 0), true); break;
+        case "Home": highlight(0, true); break;
+        case "End": highlight(rows.length - 1, true); break;
+        default: return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    openChoice = { trigger, popup, dispose: () => events.abort() };
+    trigger.addEventListener("keydown", keydown, { signal });
+    trigger.addEventListener("blur", closeChoice, { signal });
+    document.addEventListener("pointerdown", e => {
+      if (popup.contains(e.target) || trigger.contains(e.target)) return;
+      // A click on the backdrop dismisses one layer at a time.
+      if (e.target === dialog) e.stopPropagation();
+      closeChoice();
+    }, {capture:true, signal});
+    popup.onmousedown = e => { if (e.target.closest("[role=option]")) e.preventDefault(); };
+    popup.onpointermove = e => {
+      const row = e.target.closest("[role=option]");
+      if (row && e.pointerType !== "touch" && +row.dataset.index !== index)
+        highlight(+row.dataset.index, false);
+    };
+    popup.onclick = e => {
+      const row = e.target.closest("[role=option]");
+      if (row) choose(+row.dataset.index);
+    };
+    $("body").addEventListener("scroll", closeChoice, {passive:true, signal});
+    window.addEventListener("resize", position, {passive:true, signal});
+    position();
+    highlight(options.findIndex(row => row[0] === trigger.value), true);
+  }
+  trigger.setAttribute("role", "combobox");
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.onclick = () => openChoice?.trigger === trigger ? closeChoice() : open();
+  trigger.onkeydown = e => {
+    if (openChoice?.trigger === trigger || !["ArrowDown","ArrowUp","Home","End"].includes(e.key)) return;
+    e.preventDefault();
+    open();
+  };
+  update(options);
+  return update;
+}
+
 function parseNotes(raw, { mode = "auto", start = 1, level } = {}) {
   const source = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const pages = new Map(), invalid = [], duplicates = [];
@@ -2088,13 +2234,8 @@ function review(raw = "") {
         </div>
         <textarea spellcheck="false" id="pasteArea" aria-label="讲稿原文" placeholder="在这里粘贴讲稿，或拖入文件…&#10;&#10;第1页&#10;今天要介绍的是……&#10;&#10;第2页&#10;从这个例子开始。"></textarea>
         <div class="import-controls">
-          <select id="splitMode" aria-label="分页方式">
-            <option value="auto">自动识别</option><option value="numbers">按页码</option>
-            <option value="separators">按分隔线</option><option value="headings">按标题</option>
-            <option value="paragraphs">按空行</option><option value="list">按编号列表</option>
-            <option value="single">整段放入当前页</option>
-          </select>
-          <select id="headingLevel" aria-label="标题层级" hidden></select>
+          <button type="button" class="import-choice" id="splitMode" aria-label="分页方式"></button>
+          <button type="button" class="import-choice" id="headingLevel" aria-label="标题层级" hidden></button>
           <label id="startLabel" hidden>从第 <input type="number" id="firstPage" min="1" max="${meta.pages.length}" required value="1" aria-label="起始页"> 页起</label>
         </div>
       </section>
@@ -2104,7 +2245,7 @@ function review(raw = "") {
           <button class="flat" id="all" hidden>取消全选</button>
         </div>
         <div id="matches"></div>
-        <div class="import-controls"><select id="strategy" aria-label="写入方式"><option value="replace">替换选中页</option><option value="append">追加在原稿后</option><option value="blank">仅填空白页</option></select></div>
+        <div class="import-controls"><button type="button" class="import-choice" id="strategy" aria-label="写入方式"></button></div>
       </section>
     </div>`,
     [["取消"], ["确认导入", commit, "dark"]], "import-panel",
@@ -2114,6 +2255,21 @@ function review(raw = "") {
   const area = $("pasteArea"), mode = $("splitMode"), level = $("headingLevel"),
     first = $("firstPage"), strategy = $("strategy"), hint = $("importHint"),
     list = $("matches"), applyButton = q("button.dark", $("actions"));
+  importChoice("splitMode", [
+    ["auto", "自动识别", "scan-text"],
+    ["numbers", "按页码", "hash", true],
+    ["separators", "按分隔线", "separator-horizontal"],
+    ["headings", "按标题", "heading"],
+    ["paragraphs", "按空行", "pilcrow"],
+    ["list", "按编号列表", "list-ordered"],
+    ["single", "整段放入当前页", "file-text", true],
+  ]);
+  importChoice("strategy", [
+    ["replace", "替换选中页", "replace"],
+    ["append", "追加在原稿后", "clipboard-plus"],
+    ["blank", "仅填空白页", "square-dashed"],
+  ]);
+  const setLevels = importChoice("headingLevel", []);
   const omitted = new Set();
   let parsed, keys = [], timer, loadId = 0, pending = false;
   area.value = raw;
@@ -2145,10 +2301,10 @@ function review(raw = "") {
     parsed = parseNotes(area.value, { mode:mode.value, start:+first.value, level:mode.value === "headings" ? +level.value : null });
     const method = parsed.method;
     $("startLabel").hidden = !["separators","headings","paragraphs","list"].includes(method);
+    if (openChoice?.trigger === level) closeChoice();
     level.hidden = mode.value !== "headings" || !(parsed.levels?.length > 1);
     if (!level.hidden) {
-      level.innerHTML = parsed.levels.map(n => `<option value="${n}">H${n}</option>`).join("");
-      level.value = parsed.level;
+      setLevels(parsed.levels.map(n => [String(n), "H" + n]), String(parsed.level));
     }
     keys = [...parsed.pages].filter(([, o]) => o.note.trim() || o.length != null);
     const how = {numbers:"按页码", headings:"按标题", separators:"按分隔线", paragraphs:"按空行", list:"按编号列表", single:"当前页"};
@@ -2518,7 +2674,7 @@ async function clearDocs() {
 }
 function downloadWindows() {
   const link = document.createElement("a");
-  link.download = "Eliune-0.3.0-x64.exe";
+  link.download = "Eliune-0.3.1-x64.exe";
   link.href = "./" + link.download;
   document.body.appendChild(link);
   link.click();
@@ -3366,7 +3522,7 @@ function help() {
 <h3>讲稿排版</h3><p>点讲稿旁的 Aa，用当页内容预览编辑和演讲字号。行距可用左右键每次调整 0.01，用加减按钮每次调整 0.05。松开滑块后自动保存。恢复默认只重置排版。</p>
 <h3>准备讲稿</h3><p>在工作台直接粘贴，或点「导入讲稿」。第1页、【第二页】、P.3、Slide 04 等标记对应 PDF 原始页码。也可以用单独一行的 --- 分页，或按同级标题、空行拆分并指定起始页。没有分页的文字默认放入当前页。导入后可在讲稿选项里撤销。可在标题下用 &lt;!-- duration: 30 --&gt; 设定秒数。Beamer 逐步显示的每一帧按实际 PDF 页面处理。拖动缩略图调整顺序，点击缩略图菜单隐藏页面。</p>
 <h3>放映与排练</h3><p>先启用扩展桌面，允许弹出窗口，把观众窗口移到投影屏并点击全屏，再回到主屏确认。观众窗口双击可重新进入全屏。无投影时，点「排练」或按 R。拖动课件与讲稿之间的空隙可调整宽度，双击空隙恢复。按 F 隐藏或恢复讲稿和缩略图。</p>
-<div class="helpkeys"><span>上一页 / 下一页</span><kbd>← → · PgUp PgDn</kbd><span>从当前页放映</span><kbd>Ctrl / ⌘ Enter</kbd><span>画笔 / 荧光笔 / 橡皮 / 选择</span><kbd>P / H / E / V</kbd><span>激光笔 / 黑屏 / 页面总览</span><kbd>L / B / G</kbd><span>退出放映</span><kbd>Esc</kbd><span>导出讲稿</span><kbd>Ctrl / ⌘ S</kbd></div><p>课件、笔迹和讲稿保存在此浏览器。更换设备前请导出完整项目，Markdown 仅包含讲稿与时长。使用「复制本页」旁的菜单可复制整份讲稿或自定义 AI 提示词。</p><p>Eliune 0.3.0 · PDF.js · KaTeX · Marked · DOMPurify · Lucide</p>`,
+<div class="helpkeys"><span>上一页 / 下一页</span><kbd>← → · PgUp PgDn</kbd><span>从当前页放映</span><kbd>Ctrl / ⌘ Enter</kbd><span>画笔 / 荧光笔 / 橡皮 / 选择</span><kbd>P / H / E / V</kbd><span>激光笔 / 黑屏 / 页面总览</span><kbd>L / B / G</kbd><span>退出放映</span><kbd>Esc</kbd><span>导出讲稿</span><kbd>Ctrl / ⌘ S</kbd></div><p>课件、笔迹和讲稿保存在此浏览器。更换设备前请导出完整项目，Markdown 仅包含讲稿与时长。使用「复制本页」旁的菜单可复制整份讲稿或自定义 AI 提示词。</p><p>Eliune 0.3.1 · PDF.js · KaTeX · Marked · DOMPurify · Lucide</p>`,
     [
       [
         "查看许可",
