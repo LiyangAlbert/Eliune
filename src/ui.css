@@ -193,7 +193,7 @@ h3 {
 .sidehead,
 .sidefoot,
 .deskfoot,
-.aifoot,
+.note-actions,
 .brand,
 .split {
   display: flex;
@@ -932,7 +932,7 @@ body[data-theme="dark"] .dark,
   color: var(--text);
 }
 #doc svg,
-.aiGroup svg:last-child,
+.copy-actions svg:last-child,
 .split .icon svg {
   width: 14px;
 }
@@ -998,14 +998,14 @@ body[data-theme="dark"] .dark,
   height: 21px;
 }
 .split,
-.aiGroup {
+.copy-actions {
   display: flex;
   align-items: center;
   transition: filter 0.2s;
   overflow: hidden;
 }
 .split button,
-.aiGroup button {
+.copy-actions button {
   height: 100%;
   border-radius: 0;
 }
@@ -1361,44 +1361,41 @@ main {
   height: var(--foot);
   flex-shrink: 0;
 }
-.aifoot {
-  gap: 15px;
+.note-actions {
+  gap: 12px;
+  padding-left: 1px;
 }
-.aifoot .flat {
-  font-size: 14px;
-}
-.aifoot svg.ic {
+.note-actions svg.ic {
   width: 16px;
   height: 16px;
 }
-.aiGroup {
-  height: 37px;
-  border-radius: 12px;
-  box-shadow: var(--button);
-  background: var(--soft);
-  color: var(--fg);
+#paste {
+  padding: 0 13px;
+  height: 36px;
 }
-.aiGroup button:hover:not(:disabled),
-.aiGroup .open {
-  background: var(--hover);
-}
-#copyAI {
-  padding: 0 5px 0 14px;
-  gap: 8px;
-}
-#copyAI .ic {
+#paste svg.ic {
   color: var(--blue);
-  fill: color-mix(in srgb, var(--blue) 10%, transparent);
-  width: 17px;
-  height: 17px;
 }
-#aiOptions {
-  width: 29px;
-  padding-right: 4px;
+.copy-actions {
+  border-radius: 10px;
+  height: 36px;
+}
+.copy-actions:focus-within {
+  overflow: visible;
+}
+#copyNote {
+  border-radius: 9px;
+  padding: 0 6px 0 10px;
+}
+#copyOptions {
+  width: 26px;
+  border-radius: 8px;
+  height: 30px;
   color: var(--muted);
 }
-#aiOptions svg.ic {
+#copyOptions svg.ic {
   width: 14px;
+  height: 14px;
 }
 #format {
   width: 100%;
@@ -1926,7 +1923,7 @@ select {
 #workspace,
 #presenter,
 #format,
-.aifoot {
+.note-actions {
   animation: reveal 0.32s var(--ease);
 }
 @media (max-width: 1150px) {
@@ -1948,7 +1945,7 @@ select {
   .bar {
     gap: 5px;
   }
-  .aifoot {
+  .note-actions {
     gap: 7px;
   }
   .deskfoot .flat.icon {
@@ -2014,11 +2011,11 @@ select {
   #formatButtons .sep {
     width: 2px;
   }
-  .aifoot button {
+  .note-actions button {
     font-size: 13px;
   }
-  .aifoot #paste {
-    padding-inline: 3px;
+  .note-actions #paste {
+    padding-inline: 9px;
   }
   .showhead,
   .showfoot {
@@ -2169,10 +2166,10 @@ select {
   .notebottom {
     height: 44px;
   }
-  .aiGroup {
+  .copy-actions {
     height: 32px;
   }
-  .aifoot {
+  .note-actions {
     gap: 10px;
   }
   #list {
@@ -2592,4 +2589,156 @@ body[data-theme="dark"] #modal.type-panel {
     animation: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Keep the incoming Markdown and the chosen target pages in view together. */
+#modal.import-panel {
+  width: min(900px, 94vw);
+  max-width: none;
+  border-radius: 23px;
+}
+.import-panel .modalhead {padding-bottom: 3px}
+#modal.import-panel #body {padding: 0 24px 12px}
+.import-grid {
+  display: grid;
+  grid-template-columns: 1.06fr 1fr;
+  gap: 22px;
+}
+.import-grid > section {
+  display: grid;
+  grid-template-rows: 42px minmax(0,1fr) auto;
+  min-width: 0;
+  height: clamp(265px,55vh,610px);
+}
+.import-head, .import-controls, .import-index {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.import-head, .import-index {
+  justify-content: space-between;
+  font-weight: 580;
+  color: var(--text);
+}
+.import-head button {
+  padding: 0 8px;
+  font-size: 13px;
+  color: var(--blue);
+  min-height: 30px;
+  margin-right: -5px;
+}
+.import-head button svg {width:16px; height:16px}
+#modal.import-panel #pasteArea {
+  margin: 0;
+  padding: 15px 17px;
+  height: 100%;
+  border-radius: 14px;
+  line-height: 1.72;
+  font-size: 15px;
+  color: var(--text);
+}
+#modal.import-panel #pasteArea:focus {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb,var(--ring) 65%, transparent);
+}
+.import-controls, #importHint {
+  min-height: 47px;
+  padding-top: 10px;
+  color: var(--muted);
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.import-panel select, #modal.import-panel input#firstPage {
+  box-shadow: none;
+  border: 0;
+  padding: 7px 9px;
+  font-size: 13px;
+  color: var(--text);
+}
+#modal.import-panel input#firstPage {
+  width: 56px;
+  margin: 0 1px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+#startLabel {white-space: nowrap}
+#importHint {
+  display:flex;
+  align-items:center;
+  line-height:1.65;
+  margin-right:auto;
+  padding:0;
+  min-height:0;
+  max-width:100%;
+  flex:1 1 210px;
+  overflow-wrap:anywhere;
+}
+#importHint.attention {color: color-mix(in srgb, #d88c40 68%, var(--fg))}
+#matches {overflow:auto; overscroll-behavior:contain; padding-right:2px}
+.import-empty {
+  height: 100%;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  align-items:center;
+  margin:auto;
+  max-width: 265px;
+  color:var(--muted);
+  text-align:center;
+  font-size: 13px;
+  line-height:1.85;
+  gap: 7px;
+}
+.import-empty strong {font-size:15px; color:var(--text)}
+.import-empty svg.ic {
+  width:35px;
+  height:35px;
+  stroke-width:1.35;
+  color:color-mix(in srgb,var(--blue) 66%, var(--bg));
+  margin-bottom:5px;
+}
+.import-page {
+  display:flex;
+  align-items:flex-start;
+  cursor:pointer;
+  padding:12px 13px;
+  gap:11px;
+  border-radius:13px;
+  transition:background-color .14s;
+}
+.import-page + .import-page {margin-top:5px}
+.import-page input {flex:none; margin:3px 0 0; cursor:pointer}
+.import-page > span {flex:1; min-width:0}
+.import-page:has(:checked) {background:color-mix(in srgb,var(--blue) 6%,var(--bg))}
+.import-page:hover {background:var(--hover)}
+.import-page:has(:disabled) {opacity:.5; cursor:default}
+.import-index {font-size:14px}
+.import-index small {font-weight:400; font-size:12px; color:var(--muted)}
+.import-snippet {
+  margin-top: 3px;
+  display:-webkit-box;
+  overflow:hidden;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:2;
+  overflow-wrap:anywhere;
+  color:var(--muted);
+  font-size:13px;
+  line-height:1.62;
+}
+#modal.import-panel #actions {padding-top:4px}
+#strategy {margin-right:auto}
+#toast button {
+  pointer-events: auto;
+  padding: 0 0 0 16px;
+  min-height: 20px;
+  color:#b1d0ff;
+  font-weight:620;
+}
+#toast button:hover {color:white}
+@media(max-width: 845px) {
+  .import-grid { gap: 14px }
+  .import-panel select, #modal.import-panel input#firstPage {padding:7px 5px}
+}
+@media(max-width:680px) {
+  .import-grid {grid-template-columns:1fr; gap:5px}
+  .import-grid > section {height: max(205px,29vh)}
 }

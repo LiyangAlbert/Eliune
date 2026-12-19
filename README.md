@@ -2,7 +2,7 @@
 
 用浏览器放映 Beamer 和 PDF。观众看幻灯片，演讲者可以查看下一页、逐页讲稿和计时。
 
-[打开 Eliune](https://liyangalbert.github.io/Eliune/) · [Windows 免安装版](https://liyangalbert.github.io/Eliune/Eliune-0.2.9-x64.exe) · [示例讲稿](tests/orpheus.md)
+[打开 Eliune](https://liyangalbert.github.io/Eliune/) · [Windows 免安装版](https://liyangalbert.github.io/Eliune/Eliune-0.3.0-x64.exe) · [示例讲稿](tests/orpheus.md)
 
 ## 开始使用
 
@@ -10,11 +10,17 @@
 2. 按 `R` 单屏排练。双屏放映时，先在 Windows 或 macOS 中开启扩展显示，再点击「放映」，将观众窗口移到投影屏并全屏。
 3. 用方向键翻页，按 `Esc` 结束。要保留课件、笔迹和讲稿，在「导出」中选择「保存完整项目」。
 
-课件和讲稿在本地处理。浏览器记录不会跨站点或设备同步，迁移时请使用 `.folio` 文件。「复制给 AI」只准备文本，由你决定是否发送。
+课件和讲稿在本地处理。浏览器记录不会跨站点或设备同步，迁移时请使用 `.folio` 文件。「复制本页」直接复制本页讲稿，旁边的下拉菜单可以复制整份讲稿、页面图片或准备 AI 提示词。应用不会自动发送内容。
 
 ## 逐页讲稿
 
-用原始 PDF 页码分段。Beamer 的逐步显示按实际 PDF 页面计数，时长按秒填写，可省略。
+在「导入讲稿」中粘贴文字或选择 Markdown、TXT 文件。也可以直接把文件拖进工作台。
+
+- 带页码的标题（如 `## 第1页`、`【第二页】`、`Slide 03`）按 PDF 原始页码匹配。
+- 没写页码时，用单独一行的 `---` 分页，也可以按同级标题、空行或编号列表拆分，再指定起始页。
+- 一段文字可直接放入当前页。导入前可核对每一页，选择替换、追加或只填空白页。
+
+Beamer 的逐步显示按实际 PDF 页面计数。时长按秒填写，可省略。
 
 ```markdown
 ## 第1页｜开场
@@ -39,6 +45,7 @@
 ```sh
 npm ci --prefix src --ignore-scripts --omit=optional
 python3 src/build.py
+node tests/notes.cjs
 node tests/app.cjs --brand=Eliune
 node tests/app.cjs docs/Eliune.html --brand=Eliune
 python3 -m http.server 8080 --bind 127.0.0.1 --directory docs

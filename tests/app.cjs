@@ -167,6 +167,15 @@ async function menuEntries(id){
   }
 }
 async function testMenus(){
+  const actions=await menuEntries('copyOptions');
+  assert.deepEqual([...actions].map(row => row[1]), ['复制整份讲稿','复制本页图片','复制页面内容和讲稿','自定义 AI 提示词']);
+  let text;
+  context.navigator.clipboard={writeText: async value=>{text=value;}};
+  await elements.get('copyNote').onclick();
+  assert.equal(text, state().pages[state().page-1].note, 'Current copy must not include an AI prompt');
+  await actions[0][2]();
+  assert.equal(text,run('markdown()'), 'Whole manuscript must include canonical page markers');
+  console.log('✓ direct copy, all-page copy, extended menu');
   const docs=await menuEntries('doc');
   const sampleRow=docs.find(row=>row[1]==='示例');
   assert.equal(typeof sampleRow?.[2],'function','Document menu should offer just “示例”');

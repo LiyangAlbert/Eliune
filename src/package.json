@@ -1,6 +1,6 @@
 {
   "name": "eliune",
-  "version": "0.2.9",
+  "version": "0.3.0",
   "private": true,
   "dependencies": {
     "dompurify": "^3.3.3",

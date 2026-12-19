@@ -51,7 +51,13 @@
       <div class="noteScroll"><textarea id="editor" autocomplete="off" spellcheck="false" placeholder="在这里输入讲稿，支持 Markdown 和数学公式…" aria-label="当前页讲稿"></textarea><article class="prose" id="formatted" title="点击编辑讲稿" tabindex="0"></article></div>
       <div class="notebottom">
         <div id="format" class="row" hidden><div class="row" id="formatButtons"></div><div class="flex"></div><button id="done" class="soft" title="完成编辑 (Esc)"><i data-i="check"></i>完成</button></div>
-        <div class="aifoot"><div class="aiGroup"><button id="copyAI" title="一键复制本页、讲稿及相邻标题"><i data-i="sparkles"></i>复制给 AI</button><button id="aiOptions" class="icon" title="更多提示词与复制范围"><i data-i="chevron-down"></i></button></div><button class="flat" id="paste" title="粘贴或导入大模型返回的讲稿"><i data-i="clipboard-paste"></i>粘贴讲稿</button></div>
+        <div class="note-actions">
+          <button id="paste" class="soft" title="导入讲稿，粘贴文字或选择文件"><i data-i="clipboard-paste"></i>导入讲稿</button>
+          <div class="copy-actions">
+            <button class="flat" id="copyNote" title="复制本页讲稿原文"><i data-i="copy"></i>复制本页</button>
+            <button class="flat icon" id="copyOptions" title="更多复制选项与 AI 提示词" aria-haspopup="true" aria-expanded="false"><i data-i="chevron-down"></i></button>
+          </div>
+        </div>
       </div>
     </aside>
   </main>
@@ -74,7 +80,7 @@
 </div>
 <div id="veil" hidden class="night"><div id="veilBody"></div></div>
 <div id="dropMask" hidden><div><i data-i="files"></i>松开以导入 PDF、讲稿或 Eliune 项目</div></div>
-<input id="files" type="file" accept=".pdf,.md,.markdown,.txt,.folio" multiple hidden>
+<input id="files" type="file" accept=".pdf,.md,.markdown,.mdown,.mkd,.txt,.folio" multiple hidden>
 <div id="menu" hidden></div>
 <dialog id="modal"><div class="modalhead row"><h2></h2><div class="flex"></div><button class="flat icon" title="关闭" id="close"><i data-i="x"></i></button></div><div id="body"></div><div id="actions" class="row"></div></dialog>
 <div id="toast" hidden role="status"></div>

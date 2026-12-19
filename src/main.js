@@ -166,6 +166,7 @@ function menu(anchor, items) {
   }
   m.anchor = anchor;
   anchor.classList.add("open");
+  if (anchor.hasAttribute("aria-expanded")) anchor.setAttribute("aria-expanded", "true");
   m.hidden = false;
   let r = anchor.getBoundingClientRect(),
     w = m.offsetWidth,
@@ -894,6 +895,7 @@ async function launch(d = null, f = null, s = null, key = DEFAULT_DEMO, sampleId
     throw Error("无法匹配示例文稿");
   if (meta) await save();
   activeSession++;
+  lastImport = null;
   let sn = activeSession;
   pdf?.destroy().catch(() => {});
   pdf = d;
@@ -1457,7 +1459,8 @@ function noteView(reset = false) {
   $("formatted").hidden = !preview;
   $("editor").hidden = preview;
   $("format").hidden = preview;
-  q(".aifoot").hidden = !preview;
+  q(".note-actions").hidden = !preview;
+  $("copyNote").disabled = !s.trim();
   $("preview").hidden = !preview;
   $("preview").innerHTML = ic("square-pen") + "编辑";
   if (preview) md($("formatted"), s);
@@ -1876,136 +1879,380 @@ async function copyImage() {
     toast("浏览器无法复制图片，已改为下载");
   }
 }
-function parseNotes(raw) {
-  let s = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-  let pages = new Map(),
-    invalid = [],
-    duplicates = [],
-    lines = s.split("\n"),
-    id = null,
-    block = [],
-    fence = "",
-    heads = 0;
-  function flush() {
-    if (id == null) return;
-    let note = block.join("\n").trim(),
-      length = null;
-    note = note.replace(
-      /^\s*<!--\s*duration\s*[:：]\s*(\d+)\s*(?:s|秒)?\s*-->\s*/i,
-      (_, s) => {
-        length = clamp(+s, 0, 86400);
+function parseNotes(raw, { mode = "auto", start = 1, level } = {}) {
+  const source = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const pages = new Map(), invalid = [], duplicates = [];
+  const limit = meta.pages.length;
+  const first = Math.max(1, Math.trunc(Number(start)) || 1);
+  let heads = 0, prefix = "", method = mode;
+  function put(id, text) {
+    let length = null;
+    const note = text.replace(/^\s*<!--\s*(?:duration|时长|用时)\s*[:：]\s*(\d+)(?::([0-5]\d))?\s*(?:s|秒)?\s*-->\s*/i,
+      (_, n, secs) => {
+        length = clamp(secs == null ? +n : +n * 60 + Number(secs), 0, 86400);
         return "";
-      },
-    );
-    if (id < 1 || id > meta.pages.length) invalid.push(id);
+      }).replace(/^(?:[ \t]*\n)+|\s+$/g, "");
+    if (id < 1 || id > limit || !Number.isSafeInteger(id)) invalid.push(id);
     else if (pages.has(id)) duplicates.push(id);
     else pages.set(id, { note, length });
   }
-  for (let line of lines) {
-    let f = line.trim().match(/^(```|~~~)/);
-    if (f) fence = fence === f[1] ? "" : fence || f[1];
-    let h =
-      !fence &&
-      line
-        .trim()
-        .match(
-          /^(?:#{1,6}\s*)?(?:\*\*)?(?:(?:第\s*)?(\d+)\s*[页張张]|(?:slide|page|p)\s*#?\s*(\d+)|幻灯片\s*(\d+)|(\d+)\s*\/\s*\d+)(?=$|[ \t:：|｜、,，.。\-—–·（(【\[*])/i,
-        );
-    if (!h && !fence) h = line.trim().match(/^#{1,3}\s+(\d+)(?=$|[|｜:： ])/);
-    if (h) {
-      flush();
-      id = +h.slice(1).find((x) => x);
-      block = [];
-      heads++;
-    } else if (id !== null) block.push(line);
+  if (mode === "single" || !source.trim()) {
+    if (source.trim()) pages.set(meta.page, { note: source.trim(), length: null });
+    return { pages, invalid, duplicates, heads, method: "single", prefix };
   }
-  flush();
-  if (!heads && s.trim())
-    pages.set(meta.page, { note: s.trim(), length: null });
-  return { pages, invalid, duplicates, heads };
+
+  // Strip only an enclosing Markdown wrapper, never an embedded example.
+  let s = source.trimEnd().replace(/^(?:[ \t]*\n)+/, "");
+  const wrap = /^(`{3,}|~{3,})[ \t]*(?:md|markdown)[ \t]*\n([\s\S]*?)\n\1[ \t]*$/i.exec(s);
+  if (wrap && !wrap[2].split("\n").some(l => l.trim() === wrap[1])) s = wrap[2];
+  const lines = s.split("\n");
+  // A YAML front matter block isn't a pair of slide breaks.
+  if (lines[0]?.trim() === "---" && /^[\w\u4e00-\u9fff-]+\s*:/.test(lines[1] || "")) {
+    const end = lines.findIndex((l, i) => i > 1 && /^(---|\.\.\.)\s*$/.test(l));
+    if (end > 0) lines.splice(0, end + 1);
+  }
+  function number(token) {
+    if (/^\d+$/.test(token)) return Number(token);
+    const digits = "零一二三四五六七八九", units = { 十:10, 百:100, 千:1000 };
+    let n = 0, digit = 0;
+    for (const c of token.replaceAll("〇","零").replaceAll("两","二")) {
+      if (units[c]) {
+        n += (digit || 1) * units[c];
+        digit = 0;
+      } else digit = digit * 10 + digits.indexOf(c);
+    }
+    return n + digit;
+  }
+  function marker(line) {
+    const hash = line.match(/^#{1,6}\s*/);
+    let label = line.slice(hash?.[0].length || 0);
+    const comment = label.match(/^<!--\s*(.*?)\s*-->$/);
+    if (comment) label = comment[1];
+    label = label.replace(/^[-+*]\s+(?=(?:[*_【\[])*(?:第|幻灯片|slide|page|ppt|p\.?\s*\d))/i, "");
+    const wrapped = /^(?:\*\*|__|【|\[|（|\()/.test(label);
+    const head = label.replace(/^(?:(?:\*\*|__|【|\[|（|\()\s*)+/, "")
+      .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 65248));
+    const marker = head.match(/^(?:(?:第\s*)?(\d+|[零〇一二两三四五六七八九十百千]+)\s*(?:页|頁|張|张|幅|幻灯片)|(?:slides?|page|ppt|p|幻灯片|页码|页)\s*[.．#：:_-]?\s*(?:第\s*)?(\d+|[零〇一二两三四五六七八九十百千]+)(?:\s*[页張张])?|(\d+)\s*[/／]\s*\d+)(?=$|[\s:：|｜、,，.。\-—–·（(【\[】\])）*_])/i);
+    const m = marker || ((hash || wrapped || comment) &&
+      head.match(/^(\d+)(?![.．]\d)(?=$|[\s|｜:：、，.)）．\-—–】\]*_])/));
+    if (!m) return null;
+    const id = number(m.slice(1).find(Boolean));
+    const tail = head.slice(m[0].length);
+    const rest = tail.replace(/^(?:(?:\*\*|__|】|\]|）|\))\s*)+/, "").trim();
+    const body = rest.replace(/^[:：]\s*/, "");
+    const inline = !comment && (/^[:：]/.test(rest) ||
+      (wrapped && /^[】\]）)]/.test(tail) && !/^[|｜—-]/.test(rest)));
+    const closed = wrapped && /^(?:\*\*|__)/.test(label) && !/^(?:\*\*|__)/.test(tail);
+    return { id, inline:inline ? (closed ? body.replace(/(\*\*|__)$/, "") : body) : "",
+      weak:!marker, depth:hash ? hash[0].trim().length : 0 };
+  }
+  const candidates = [], headings = [], separators = [], breaks = [], items = [];
+  let fence = "", math = "", inComment = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], t = line.trim();
+    if (fence) {
+      if (t.startsWith(fence) && (t === fence || [...t].every(c => c === fence[0]))) fence = "";
+      continue;
+    }
+    if (math) {
+      if (t.endsWith(math)) math = "";
+      continue;
+    }
+    if (inComment) {
+      if (t.includes("-->")) inComment = false;
+      continue;
+    }
+    if (!t) { breaks.push(i); continue; }
+    if (/^(?:\t| {4})/.test(line)) continue;
+    const f = t.match(/^(`{3,}|~{3,})/);
+    if (f) { fence = f[0]; continue; }
+    if (t.startsWith("<!--") && !t.includes("-->")) { inComment = true; continue; }
+    if (t === "$$" || (t.startsWith("$$") && !t.endsWith("$$"))) { math = "$$"; continue; }
+    if (t.startsWith("\\[") && !t.endsWith("\\]")) { math = "\\]"; continue; }
+    const item = marker(t);
+    if (item) candidates.push({ ...item, i });
+    if (mode === "list") {
+      const n = line.match(/^(?:\d+|[一二三四五六七八九十百]+)[、)）.．:：](?!\d)\s*(.+)$/);
+      if (n) items.push({ i, body:n[1] });
+    }
+    const h = t.match(/^(#{1,6})[ \t]+(\S.*)$/);
+    if (h) headings.push({ i, depth:h[1].length, label:h[2] });
+    if (/^(?:-{3,}|\*{3,}|_{3,}|<!--\s*(?:slide|pagebreak|page-break|next|分页)\s*-->)$/i.test(t))
+      separators.push(i);
+  }
+  // Keep numbered subsections inside an explicitly numbered slide.
+  const anchors = candidates.filter(m => !m.weak);
+  const marks = candidates.filter(m => !m.weak || !anchors.length ||
+    (m.depth && m.depth === anchors[0].depth));
+  const levels = [...new Set(headings.map(h => h.depth))].sort();
+  const groups = levels.map(depth => headings.filter(h => h.depth === depth));
+  const matching = groups.find(g => g.length > 1 && g.length === limit);
+  const headingsForSplit = (level && groups.find(g => g[0].depth === +level))
+    || matching || groups.find(g => g.length > 1) || groups[0] || [];
+  const section = (from, until) => lines.slice(from, until).join("\n").trimEnd().replace(/^(?:[ \t]*\n)+/, "");
+  if (mode === "auto") {
+    if (marks.length) method = "numbers";
+    else if (separators.length) method = "separators";
+    else if (matching) method = "headings";
+    else method = "single";
+  }
+  if (method === "numbers" && marks.length) {
+    heads = marks.length;
+    prefix = section(0, marks[0].i);
+    const rules = new Set(separators);
+    marks.forEach(({ i, id, inline, depth }, index) => {
+      let end = marks[index + 1]?.i ?? lines.length;
+      // Ignore decorative rules placed between numbered slides.
+      while (end > i + 1 && !lines[end - 1].trim()) end--;
+      if (rules.has(end - 1) && index < marks.length - 1) end--;
+      const body = section(i + 1, end);
+      put(id, depth && body ? body : [inline, body].filter(Boolean).join("\n"));
+    });
+  } else if (method === "headings" && headingsForSplit.length) {
+    heads = headingsForSplit.length;
+    prefix = section(0, headingsForSplit[0].i);
+    headingsForSplit.forEach(({i}, index) => {
+      put(first + index, section(i, headingsForSplit[index + 1]?.i ?? lines.length));
+    });
+  } else if (method === "list" && items.length) {
+    heads = items.length;
+    prefix = section(0, items[0].i);
+    items.forEach(({ i, body }, index) => {
+      put(first + index, [body, section(i + 1, items[index + 1]?.i ?? lines.length)]
+        .filter(Boolean).join("\n"));
+    });
+  } else if (method === "separators" || method === "paragraphs") {
+    const boundaries = method === "paragraphs" ? breaks : separators;
+    let from = 0, offset = 0;
+    for (const end of [...boundaries, lines.length]) {
+      const body = section(from, end);
+      if (body || (method === "separators" && from > 0 && end < lines.length)) {
+        put(first + offset++, body);
+      }
+      from = end + 1;
+    }
+    heads = offset;
+  } else if (method === "single") {
+    put(meta.page, lines.join("\n"));
+  }
+  return { pages, invalid, duplicates, heads, method, prefix, levels,
+    level: headingsForSplit[0]?.depth, headingCount: headingsForSplit.length };
 }
-function review(raw) {
-  const r = parseNotes(raw);
-  if (!r.pages.size || r.duplicates.length) {
-    modal(
-      "讲稿无法匹配",
-      "<p>" +
-        esc(
-          r.duplicates.length
-            ? "这些页码重复出现，请保留唯一版本后再导入。" +
-                r.duplicates.join("、")
-            : "未找到对应页码。建议使用「## 第1页｜开场」分隔每一页。",
-        ) +
-        "</p>",
-      [["返回修改", () => pasteNotes(raw)], ["关闭"]],
-    );
-    return;
+let lastImport = null;
+function undoImport() {
+  if (lastImport?.session !== activeSession) return;
+  let n = 0;
+  for (const { id, before, after } of lastImport.changes) {
+    const p = meta.pages[id - 1];
+    if (p.note !== after.note || p.duration !== after.duration) continue;
+    Object.assign(p, before);
+    n++;
   }
-  let a = [...r.pages].filter(([i, o]) => o.note || o.length != null);
-  if (!a.length) return toast("没有可导入的讲稿");
-  let markup =
-    `<p>${r.heads ? "按原始页码匹配到 " + a.length + " 页。未列出的页面保持原样。" : "未发现分页标题，整段文字将用于当前第 " + meta.page + " 页。"}${r.invalid.length ? " 已忽略越界页码 " + r.invalid.join("、") + "。" : ""}</p><div class="row"><label>写入方式　<select id="strategy"><option value="replace">替换选中页</option><option value="append">追加到原讲稿</option><option value="blank">仅填空白页</option></select></label><div class="flex"></div><button class="flat" id="all">全选 / 取消</button></div><div class="rule"></div>` +
-    a
-      .map(
-        ([id, p]) =>
-          `<label class="opt"><input type="checkbox" checked data-import="${id}"><span title="${esc(p.note.slice(0, 800))}">第 ${id} 页　${esc(p.note.slice(0, 135) || "设置时长")}</span><small class="dim">${meta.pages[id - 1].note ? "已有讲稿" : "空白"}</small></label>`,
-      )
-      .join("");
+  const skipped = lastImport.changes.length - n;
+  lastImport = null;
+  if (n) {
+    dirty();
+    noteView(true);
+  }
+  toast("已撤销 " + n + " 页导入" + (skipped ? "，保留了之后编辑的 " + skipped + " 页" : ""));
+}
+function writeNotes(entries, strategy) {
+  const changes = [];
+  for (const [id, item] of entries) {
+    const p = meta.pages[id - 1];
+    if (!p || (strategy === "blank" && p.note.trim())) continue;
+    const before = { note:p.note, duration:p.duration };
+    if (item.note.trim()) {
+      p.note = strategy === "append" && p.note.trim()
+        ? p.note + "\n\n" + item.note : item.note;
+    }
+    if (item.length != null) p.duration = item.length;
+    if (p.note !== before.note || p.duration !== before.duration)
+      changes.push({ id, before, after:{note:p.note, duration:p.duration} });
+  }
+  if (!changes.length) return 0;
+  lastImport = { session:activeSession, changes };
+  dirty();
+  noteView(true);
+  return changes.length;
+}
+function review(raw = "") {
+  const session = activeSession;
   modal(
-    "核对讲稿",
-    markup,
-    [
-      ["取消"],
-      [
-        "确认导入",
-        () => {
-          let mode = $("strategy").value,
-            n = 0;
-          for (let b of qa("[data-import]:checked")) {
-            let id = +b.dataset.import,
-              p = meta.pages[id - 1],
-              o = r.pages.get(id);
-            if (mode === "blank" && p.note.trim()) continue;
-            if (o.note)
-              p.note =
-                mode === "append" && p.note ? p.note + "\n\n" + o.note : o.note;
-            if (o.length != null) p.duration = o.length;
-            n++;
-          }
-          dismiss();
-          dirty();
-          noteView(true);
-          toast("已导入 " + n + " 页讲稿");
-        },
-        "dark",
-      ],
-    ],
-    "wide",
+    "导入讲稿",
+    `<div class="import-grid">
+      <section class="import-source">
+        <div class="import-head"><span>讲稿原文</span>
+          <button id="readNotes" class="flat">${ic("folder-open")}选择文件</button>
+          <input type="file" accept=".md,.markdown,.mdown,.mkd,.txt" id="importFile" hidden>
+        </div>
+        <textarea spellcheck="false" id="pasteArea" aria-label="讲稿原文" placeholder="在这里粘贴讲稿，或拖入文件…&#10;&#10;第1页&#10;今天要介绍的是……&#10;&#10;第2页&#10;从这个例子开始。"></textarea>
+        <div class="import-controls">
+          <select id="splitMode" aria-label="分页方式">
+            <option value="auto">自动识别</option><option value="numbers">按页码</option>
+            <option value="separators">按分隔线</option><option value="headings">按标题</option>
+            <option value="paragraphs">按空行</option><option value="list">按编号列表</option>
+            <option value="single">整段放入当前页</option>
+          </select>
+          <select id="headingLevel" aria-label="标题层级" hidden></select>
+          <label id="startLabel" hidden>从第 <input type="number" id="firstPage" min="1" max="${meta.pages.length}" required value="1" aria-label="起始页"> 页起</label>
+        </div>
+      </section>
+      <section class="import-target">
+        <div class="import-head">
+          <span id="matchInfo" aria-live="polite">分页预览</span>
+          <button class="flat" id="all" hidden>取消全选</button>
+        </div>
+        <div id="matches"></div>
+        <div class="import-controls"><select id="strategy" aria-label="写入方式"><option value="replace">替换选中页</option><option value="append">追加在原稿后</option><option value="blank">仅填空白页</option></select></div>
+      </section>
+    </div>`,
+    [["取消"], ["确认导入", commit, "dark"]], "import-panel",
   );
-  click("all", () => {
-    let on = !q("[data-import]:checked");
-    qa("[data-import]").forEach((b) => (b.checked = on));
+  $("actions").insertAdjacentHTML("afterbegin",
+    '<div id="importHint" role="status"></div>');
+  const area = $("pasteArea"), mode = $("splitMode"), level = $("headingLevel"),
+    first = $("firstPage"), strategy = $("strategy"), hint = $("importHint"),
+    list = $("matches"), applyButton = q("button.dark", $("actions"));
+  const omitted = new Set();
+  let parsed, keys = [], timer, loadId = 0, pending = false;
+  area.value = raw;
+  function mine() {
+    return session === activeSession && $("modal").open && $("pasteArea") === area;
+  }
+  function sync() {
+    const inputs = qa("[data-import]", list);
+    let total = 0, count = 0;
+    for (const box of inputs) {
+      const id = +box.dataset.import;
+      box.disabled = strategy.value === "blank" && !!meta.pages[id-1].note.trim();
+      box.checked = !box.disabled && !omitted.has(id);
+      if (!box.disabled) total++;
+      if (box.checked) count++;
+    }
+    $("all").hidden = !total;
+    $("all").textContent = count === total ? "取消全选" : "全选";
+    applyButton.disabled = pending || !count || !!parsed.duplicates.length ||
+      (!$("startLabel").hidden && !first.validity.valid);
+    applyButton.textContent = count ? "导入 " + count + " 页" : "确认导入";
+    hint.textContent = !count && inputs.length && !total
+      ? "这些页面都有讲稿，已全部跳过。" : hint.dataset.message;
+  }
+  function refresh() {
+    clearTimeout(timer);
+    if (!mine()) return;
+    pending = false;
+    parsed = parseNotes(area.value, { mode:mode.value, start:+first.value, level:mode.value === "headings" ? +level.value : null });
+    const method = parsed.method;
+    $("startLabel").hidden = !["separators","headings","paragraphs","list"].includes(method);
+    level.hidden = mode.value !== "headings" || !(parsed.levels?.length > 1);
+    if (!level.hidden) {
+      level.innerHTML = parsed.levels.map(n => `<option value="${n}">H${n}</option>`).join("");
+      level.value = parsed.level;
+    }
+    keys = [...parsed.pages].filter(([, o]) => o.note.trim() || o.length != null);
+    const how = {numbers:"按页码", headings:"按标题", separators:"按分隔线", paragraphs:"按空行", list:"按编号列表", single:"当前页"};
+    $("matchInfo").textContent = keys.length ? how[method] + " · " + keys.length + " 页" : "分页预览";
+    const warnings = [];
+    if (parsed.duplicates.length) warnings.push("页码重复，请修改第 " + parsed.duplicates.join("、") + " 页。");
+    if (parsed.invalid.length) warnings.push("超出范围，已跳过 " + parsed.invalid.length + " 页（" + parsed.invalid.slice(0,5).join("、") + (parsed.invalid.length > 5 ? "…" : "") + "）。");
+    if (parsed.prefix && !/^[-*_\s]+$/.test(parsed.prefix)) warnings.push("首个分页标记之前的内容未导入。");
+    if (mode.value === "auto" && method === "single" && parsed.headingCount > 1)
+      warnings.push("标题数量与页数不同。如需拆分，请选「按标题」。");
+    hint.classList.toggle("attention", !!warnings.length);
+    hint.dataset.message = warnings.join(" ") || (keys.length ? "只写入勾选的页面，空段落不会清空原稿。" : "支持 Markdown 和纯文本。");
+    list.innerHTML = keys.map(([id, p]) => {
+      const existing = !!meta.pages[id-1].note.trim();
+      return `<label class="import-page"><input type="checkbox" data-import="${id}" aria-label="第 ${id} 页"><span>
+        <span class="import-index">第 ${id} 页${p.length != null ? " · " + p.length + " 秒" : ""}<small>${existing ? "已有讲稿" : "空白"}</small></span>
+        <span class="import-snippet" title="${esc(p.note.slice(0,1500))}">${esc(p.note.slice(0,260) || "仅设置时长")}</span></span></label>`;
+    }).join("") ||
+      `<div class="import-empty">${ic("files")}<strong>${area.value.trim() ? "没有匹配的页面" : "按页预览讲稿"}</strong><span>${area.value.trim() ? "试试其他分页方式，或整段放入当前页。" : "用「第 1 页」「Slide 2」或单独一行的 --- 分页。没有页码时，也可以按标题或空行拆分。"}</span></div>`;
+    sync();
+  }
+  function commit() {
+    if (!mine() || pending || applyButton.disabled) return;
+    const n = writeNotes(keys.filter(([id]) => !omitted.has(id)), strategy.value);
+    dismiss();
+    if (!n) return toast("讲稿没有变化");
+    toast("已导入 " + n + " 页讲稿", 6000);
+    const revert = document.createElement("button");
+    revert.textContent = "撤销";
+    revert.onclick = undoImport;
+    $("toast").append(revert);
+  }
+  async function fromFile(f) {
+    if (!f || !mine()) return;
+    if (!/\.(md|markdown|txt|mdown|mkd)$/i.test(f.name)) {
+      hint.textContent = "请选择 Markdown 或 TXT 讲稿。";
+      return;
+    }
+    clearTimeout(timer);
+    const id = ++loadId;
+    pending = applyButton.disabled = true;
+    try {
+      const text = await f.text();
+      if (!mine() || id !== loadId) return;
+      area.value = text;
+      level.value = "";
+      omitted.clear();
+      refresh();
+    } catch {
+      if (mine() && id === loadId) {
+        refresh();
+        hint.textContent = "文件读取失败，请直接粘贴文字。";
+      }
+    }
+  }
+  click("readNotes", () => $("importFile").click());
+  $("importFile").onchange = e => {
+    fromFile(e.target.files[0]);
+    e.target.value = "";
+  };
+  const surface = q(".import-grid");
+  for (const type of ["dragover","drop"]) surface.addEventListener(type, e => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (type === "drop") fromFile(e.dataTransfer.files[0]);
   });
+  area.oninput = () => {
+    ++loadId;
+    clearTimeout(timer);
+    pending = true;
+    applyButton.disabled = true;
+    timer = setTimeout(refresh, 105);
+  };
+  mode.onchange = () => { level.value = ""; omitted.clear(); refresh(); };
+  level.onchange = first.oninput = () => { omitted.clear(); refresh(); };
+  strategy.onchange = sync;
+  list.onchange = e => {
+    const id = Number(e.target.dataset.import);
+    if (e.target.checked) omitted.delete(id);
+    else omitted.add(id);
+    sync();
+  };
+  click("all", () => {
+    const boxes = qa("[data-import]:not(:disabled)", list);
+    const clear = boxes.every(b => b.checked);
+    for (const box of boxes) {
+      if (clear) omitted.add(+box.dataset.import);
+      else omitted.delete(+box.dataset.import);
+    }
+    sync();
+  });
+  refresh();
+  if (!raw) area.focus();
 }
-function pasteNotes(s = "") {
-  modal(
-    "粘贴讲稿",
-    '<p>可直接粘贴当前页讲稿。多页内容请用「## 第1页｜开场」等标题分隔。</p><textarea id="pasteArea" placeholder="在此粘贴 Markdown…"></textarea>',
-    [
-      ["取消"],
-      [
-        "核对页码",
-        () => {
-          if ($("pasteArea").value.trim()) review($("pasteArea").value);
-        },
-        "dark",
-      ],
-    ],
-  );
-  $("pasteArea").value = s;
-  $("pasteArea").focus();
-}
-click("paste", () => pasteNotes());
+click("paste", () => review());
+document.addEventListener("paste", e => {
+  if (e.defaultPrevented || !meta || show || loading || $("modal").open ||
+      e.target.closest?.("textarea,input,select,[contenteditable]")) return;
+  const text = e.clipboardData?.getData("text/plain");
+  if (!text?.trim()) return;
+  e.preventDefault();
+  review(text);
+});
 function speechContext() {
   if (meta.sampleId === DEFAULT_DEMO ||
       (file && [sample[0].title, "俄耳普斯"].includes(meta.name) && meta.pages.length === sample.length))
@@ -2027,7 +2274,7 @@ function illustratedPageContext(p) {
 function aiRequest(kind = "润色讲稿") {
   const context = speechContext();
   modal(
-    "复制给 AI",
+    "自定义 AI 提示词",
     `<div class="row"><select id="task" aria-label="任务">${["生成讲稿", "润色讲稿", "精简讲稿", "解释公式与图表", "补充过渡语", "模拟现场提问", "翻译为英文", "检查讲稿与页面的一致性"].map((s) => "<option " + (kind === s ? "selected" : "") + ">" + s + "</option>").join("")}</select><select id="scope" aria-label="页面范围"><option value="one">当前页</option><option value="range">指定原始页码</option><option value="all">全部放映页</option></select><input id="range" placeholder="如 1-5,8" hidden style="width:120px"></div><div class="row"><input id="request" placeholder="${context.hint}" style="flex:1"></div><p>核对下方内容后复制到大模型对话。图表和复杂公式请另附页面图片。此处不会自动发送内容。</p><textarea id="result" aria-label="可编辑的上下文"></textarea>`,
     [
       ["取消"],
@@ -2096,53 +2343,29 @@ function aiRequest(kind = "润色讲稿") {
   for (let k of ["scope", "task", "request", "range"]) $(k).oninput = fill;
   fill();
 }
-click("copyAI", async () => {
-  const id = meta.page,
-    session = meta;
-  await Promise.all([pageText(id), pageText(nextID(-1)), pageText(nextID())]);
-  if (meta !== session || meta.page !== id) return;
-  const p = current(),
-    v = duration(p),
-    context = speechContext();
-  const s = [
-    `请为${context.kind}《${meta.name}》${p.note.trim() ? "润色" : "撰写"}第${id}页的中文讲稿。${v ? "本页约 " + v + " 秒。" : ""}衔接前后页。${context.style}只返回该页 Markdown，标题使用“## 第${id}页｜${title(id)}”。`,
-    nextID(-1) ? "上一页　" + title(nextID(-1)) : "",
-    nextID() ? "下一页　" + title(nextID()) : "",
-    "当前页　" +
-      title(id) +
-      "\n" +
-      (illustratedPageContext(p) || p.text || "当前页未识别出文字，请附上页面图片。"),
-    p.note ? "原讲稿\n" + p.note : "",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-  await clipboard(s, "已复制本页与讲稿，可粘贴到 AI 对话");
+click("copyNote", () => {
+  const text = current().note;
+  if (text.trim()) clipboard(text, "已复制第 " + meta.page + " 页讲稿");
 });
-click("aiOptions", (e) =>
+click("copyOptions", (e) =>
   menu(e.currentTarget, [
-    [
-      "sparkles",
-      "定制提示词与上下文",
-      () => aiRequest(current().note ? "润色讲稿" : "生成讲稿"),
-    ],
-    [
-      "file-text",
-      "复制当前页与讲稿",
-      () => {
-        const context = illustratedPageContext(current());
-        const body = context ? context + "\n\n原讲稿" : "页面文字\n" + current().text;
-        return clipboard(
-          `${speechContext().kind}《${meta.name}》\n${body}\n\n${markdown([meta.page])}`,
-        );
-      },
-    ],
-    ["image", "复制当前页图片", copyImage],
-    ["copy", "复制整份讲稿", () => clipboard(markdown())],
+    ["files", "复制整份讲稿", () => clipboard(markdown(), "已复制整份 Markdown 讲稿")],
+    ["image", "复制本页图片", copyImage],
+    ["file-text", "复制页面内容和讲稿", async () => {
+      const session = activeSession, id = meta.page;
+      await pageText(id);
+      if (session !== activeSession || id !== meta.page) return;
+      const p = current();
+      const body = illustratedPageContext(p) || p.text || "本页未识别到文字，请另附页面图片。";
+      clipboard(meta.name + "\n\n" + body + "\n\n讲稿\n" + markdown([id]), "已复制页面内容和讲稿");
+    }],
+    null,
+    ["sparkles", "自定义 AI 提示词", () => aiRequest(current().note.trim() ? "润色讲稿" : "生成讲稿")],
   ]),
 );
 function pick(mdOnly = false) {
   let el = $("files");
-  el.accept = mdOnly ? ".md,.markdown,.txt" : ".pdf,.md,.markdown,.txt,.folio";
+  el.accept = mdOnly ? ".md,.markdown,.mdown,.mkd,.txt" : ".pdf,.md,.markdown,.mdown,.mkd,.txt,.folio";
   el.value = "";
   el.click();
 }
@@ -2161,9 +2384,10 @@ click("export", (e) =>
 );
 click("noteMore", (e) =>
   menu(e.currentTarget, [
-    ["file-up", "导入 Markdown 讲稿", () => pick(true)],
+    ["file-up", "导入讲稿", () => review()],
+    ...(lastImport?.session === activeSession ? [["undo-2", "撤销上次导入", undoImport]] : []),
     ["file-down", "导出 Markdown 讲稿", exportNotes],
-    ["copy", "复制本页讲稿", () => clipboard(current().note)],
+    ["sparkles", "自定义 AI 提示词", () => aiRequest(current().note.trim() ? "润色讲稿" : "生成讲稿")],
     ["timer", "设置本页用时", () => editTime(meta.page)],
     [
       "list-restart",
@@ -2183,7 +2407,7 @@ async function loadFiles(ls) {
   if (!ls.length || show || loading) return;
   let fs = [...ls],
     f = fs.find((f) => /\.pdf$/i.test(f.name)),
-    notes = fs.find((f) => /\.(md|markdown|txt)$/i.test(f.name)),
+    notes = fs.find((f) => /\.(md|markdown|mdown|mkd|txt)$/i.test(f.name)),
     pr = fs.find((f) => /\.folio$/i.test(f.name));
   if (!pr && !f && !notes)
     return toast("支持 PDF、Markdown、TXT 或 Eliune 项目");
@@ -2294,7 +2518,7 @@ async function clearDocs() {
 }
 function downloadWindows() {
   const link = document.createElement("a");
-  link.download = "Eliune-0.2.9-x64.exe";
+  link.download = "Eliune-0.3.0-x64.exe";
   link.href = "./" + link.download;
   document.body.appendChild(link);
   link.click();
@@ -3140,9 +3364,9 @@ function help() {
     "使用 Eliune",
     `<p>将 PDF 和可选的 Markdown 讲稿一起拖入窗口。点击右侧讲稿即可编辑，支持加粗、列表和 $…$ 数学公式。</p>
 <h3>讲稿排版</h3><p>点讲稿旁的 Aa，用当页内容预览编辑和演讲字号。行距可用左右键每次调整 0.01，用加减按钮每次调整 0.05。松开滑块后自动保存。恢复默认只重置排版。</p>
-<h3>准备讲稿</h3><p>用「## 第1页｜标题」分隔，页码始终对应 PDF 原始页码。可在标题下用 &lt;!-- duration: 30 --&gt; 设定秒数。Beamer 逐步显示的每一帧按实际 PDF 页面处理。拖动缩略图调整顺序，点击缩略图菜单隐藏页面。</p>
+<h3>准备讲稿</h3><p>在工作台直接粘贴，或点「导入讲稿」。第1页、【第二页】、P.3、Slide 04 等标记对应 PDF 原始页码。也可以用单独一行的 --- 分页，或按同级标题、空行拆分并指定起始页。没有分页的文字默认放入当前页。导入后可在讲稿选项里撤销。可在标题下用 &lt;!-- duration: 30 --&gt; 设定秒数。Beamer 逐步显示的每一帧按实际 PDF 页面处理。拖动缩略图调整顺序，点击缩略图菜单隐藏页面。</p>
 <h3>放映与排练</h3><p>先启用扩展桌面，允许弹出窗口，把观众窗口移到投影屏并点击全屏，再回到主屏确认。观众窗口双击可重新进入全屏。无投影时，点「排练」或按 R。拖动课件与讲稿之间的空隙可调整宽度，双击空隙恢复。按 F 隐藏或恢复讲稿和缩略图。</p>
-<div class="helpkeys"><span>上一页 / 下一页</span><kbd>← → · PgUp PgDn</kbd><span>从当前页放映</span><kbd>Ctrl / ⌘ Enter</kbd><span>画笔 / 荧光笔 / 橡皮 / 选择</span><kbd>P / H / E / V</kbd><span>激光笔 / 黑屏 / 页面总览</span><kbd>L / B / G</kbd><span>退出放映</span><kbd>Esc</kbd><span>导出讲稿</span><kbd>Ctrl / ⌘ S</kbd></div><p>课件、笔迹和讲稿保存在此浏览器。更换设备前请导出完整项目，Markdown 仅包含讲稿与时长。复制给 AI 时请先核对敏感信息。</p><p>Eliune 0.2.9 · PDF.js · KaTeX · Marked · DOMPurify · Lucide</p>`,
+<div class="helpkeys"><span>上一页 / 下一页</span><kbd>← → · PgUp PgDn</kbd><span>从当前页放映</span><kbd>Ctrl / ⌘ Enter</kbd><span>画笔 / 荧光笔 / 橡皮 / 选择</span><kbd>P / H / E / V</kbd><span>激光笔 / 黑屏 / 页面总览</span><kbd>L / B / G</kbd><span>退出放映</span><kbd>Esc</kbd><span>导出讲稿</span><kbd>Ctrl / ⌘ S</kbd></div><p>课件、笔迹和讲稿保存在此浏览器。更换设备前请导出完整项目，Markdown 仅包含讲稿与时长。使用「复制本页」旁的菜单可复制整份讲稿或自定义 AI 提示词。</p><p>Eliune 0.3.0 · PDF.js · KaTeX · Marked · DOMPurify · Lucide</p>`,
     [
       [
         "查看许可",
