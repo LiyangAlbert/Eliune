@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" class="folio-symbol" role="img" aria-label="Eliune">
+  <defs>
+    <linearGradient id="folio-mint" gradientUnits="userSpaceOnUse" x1="38" y1="27" x2="78" y2="112">
+      <stop stop-color="#afd4b7"/>
+      <stop offset="1" stop-color="#73b3a1"/>
+    </linearGradient>
+    <linearGradient id="folio-fold" gradientUnits="userSpaceOnUse" x1="73" y1="65" x2="94" y2="86">
+      <stop stop-color="#36766f"/>
+      <stop offset="1" stop-color="#509489"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#folio-mint)" d="M120 16C111 74 95 99 61 109C47 113 29 113.8 17 113C10.4 112.5 8 109 9.6 102.7L23.6 51C27.2 38.1 36.4 34 48.6 33C81 30.4 98.9 27 114.5 13.2C117.7 10.4 120.6 11.9 120 16Z"/>
+  <path fill="url(#folio-fold)" d="M120 16C111 74 95 99 61 109C77.5 103 62.9 84 75.4 72C86.5 61.3 113 48.7 120 16Z"/>
+</svg>

@@ -1,0 +1,12 @@
+{
+  "name": "eliune",
+  "version": "0.2.9",
+  "private": true,
+  "dependencies": {
+    "dompurify": "^3.3.3",
+    "katex": "^0.16.33",
+    "lucide-static": "^0.577.0",
+    "marked": "^16.4.2",
+    "pdfjs-dist": "^5.4.624"
+  }
+}

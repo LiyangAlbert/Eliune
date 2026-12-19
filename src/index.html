@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; worker-src blob:; connect-src 'self' blob: data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Eliune · 演讲工作台</title>
+<link rel="icon" type="image/svg+xml" sizes="any" href="@@ICON@@">
+<style>@@KATEXCSS@@</style>
+<style>@@STYLE@@</style>
+</head>
+<body>
+<div id="workspace">
+  <header class="bar">
+    <div class="brand" role="img" aria-label="Eliune">@@SYMBOL@@@@WORDMARK@@</div>
+    <button id="doc" class="flat" title="切换文稿与最近打开"><span id="filename"></span><span id="sampleBadge">示例</span><i data-i="chevron-down"></i></button>
+    <span id="saved" role="status"></span>
+    <div class="flex"></div>
+    <button id="open" class="flat" title="打开 PDF、讲稿或项目 (Ctrl / ⌘ O)"><i data-i="folder-open"></i><span>打开</span></button>
+    <button id="export" class="flat" title="导出讲稿或保存项目"><i data-i="download"></i><span>导出</span></button>
+    <button id="rehearse" class="soft" title="单屏排练 (R)"><i data-i="timer"></i>排练</button>
+    <div class="split"><button id="play" title="从当前页放映 (Ctrl / ⌘ Enter)"><i data-i="play"></i>放映</button><button id="playOptions" class="icon" title="放映选项"><i data-i="chevron-down"></i></button></div>
+    <button id="options" class="flat icon" title="偏好设置与帮助"><i data-i="ellipsis"></i></button>
+  </header>
+  <main>
+    <section id="desk">
+      <div id="paperbox" class="paperbox"><div class="paper" id="paper"><canvas></canvas><canvas class="ink"></canvas></div></div>
+      <div class="deskfoot">
+        <div class="row start">
+          <button id="mark" class="flat" title="标注与画笔 (P)"><i data-i="pen-line"></i><span>标注</span></button>
+          <div id="toolset" class="group toolbar" hidden></div>
+          <div class="zoom row"><button id="minus" class="flat icon" title="缩小"><i data-i="minus"></i></button><button class="flat" id="scale" title="恢复适应窗口">100%</button><button id="plus" class="flat icon" title="放大"><i data-i="plus"></i></button></div>
+        </div>
+        <div class="row pager"><button id="back" class="flat icon" title="上一页"><i data-i="chevron-left"></i></button><div><input id="pageNo" type="text" inputmode="numeric" aria-label="跳转到原始页码" value="1"><span id="total"></span></div><button id="forward" class="flat icon" title="下一页"><i data-i="chevron-right"></i></button></div>
+        <div class="row end"><button id="grid" class="flat icon" title="搜索与页面总览 (G)"><i data-i="layout-grid"></i></button>
+        <button id="left" class="flat icon" title="显示或收起缩略图"><i data-i="gallery-horizontal-end"></i></button>
+        <button id="right" class="flat icon" title="显示或收起讲稿"><i data-i="panel-right"></i></button>
+        <button id="focus" class="flat icon" title="专注看图 (F)"><i data-i="maximize"></i></button></div>
+      </div>
+    </section>
+    <div class="divider" id="noteSplit" title="拖动调整讲稿宽度，双击恢复"></div>
+    <aside id="notes">
+      <div class="notehead">
+        <strong>演讲稿</strong>
+        <div class="flex"></div>
+        <button class="flat icon" id="typo" title="讲稿字号与行距"><span>Aa</span></button>
+        <button id="noteMore" class="icon flat" title="讲稿选项"><i data-i="ellipsis"></i></button>
+      </div>
+      <div class="stats row"><button class="flat" id="duration" title="设置本页用时"></button><span id="words"></span><div class="flex"></div><button class="flat" id="preview" title="编辑讲稿"></button></div>
+      <div class="noteScroll"><textarea id="editor" autocomplete="off" spellcheck="false" placeholder="在这里输入讲稿，支持 Markdown 和数学公式…" aria-label="当前页讲稿"></textarea><article class="prose" id="formatted" title="点击编辑讲稿" tabindex="0"></article></div>
+      <div class="notebottom">
+        <div id="format" class="row" hidden><div class="row" id="formatButtons"></div><div class="flex"></div><button id="done" class="soft" title="完成编辑 (Esc)"><i data-i="check"></i>完成</button></div>
+        <div class="aifoot"><div class="aiGroup"><button id="copyAI" title="一键复制本页、讲稿及相邻标题"><i data-i="sparkles"></i>复制给 AI</button><button id="aiOptions" class="icon" title="更多提示词与复制范围"><i data-i="chevron-down"></i></button></div><button class="flat" id="paste" title="粘贴或导入大模型返回的讲稿"><i data-i="clipboard-paste"></i>粘贴讲稿</button></div>
+      </div>
+    </aside>
+  </main>
+  <footer id="sidebar">
+    <div id="list" aria-label="幻灯片缩略图"></div>
+  </footer>
+</div>
+<div id="presenter" class="night" hidden>
+<div class="showhead row"><button id="leave" class="soft" title="结束放映 (Esc)"><i data-i="x"></i>结束</button><div id="showcount"></div><div class="flex"></div><button id="timer" class="flat" title="暂停或继续计时"></button><button class="flat icon" id="resetTime" title="重新计时"><i data-i="timer-reset"></i></button><span id="deadline"></span><div class="flex"></div><button id="screen" class="soft" title="观众窗口设置"><i data-i="monitor"></i><span>观众屏</span></button><button class="icon flat" id="showFull" title="演讲者全屏"><i data-i="maximize"></i></button></div>
+<div class="stage">
+<div class="stageleft">
+<div id="curbox" class="paperbox"><div class="paper" id="showpaper"><canvas></canvas><canvas class="ink"></canvas><span class="beacon" id="beacon" hidden></span></div><span id="blackLabel" hidden>观众屏已黑屏</span></div>
+<div class="nextarea"><button id="nextThumb" title="放映下一页"><canvas id="nextImage"></canvas></button><div><div class="dim" id="nextNum"></div><div id="nextTitle"></div><div class="dim" id="nextTime"></div></div></div>
+</div>
+<div class="divider" id="stageSplit"></div>
+<div class="stageNotes"><div class="row"><span class="pulse" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>演讲稿</strong><span id="stageTime" title="本页用时 / 计划用时"></span><div class="flex"></div><button id="szDown" class="flat icon" title="缩小字号"><i data-i="a-arrow-down"></i></button><button id="szUp" class="flat icon" title="放大字号"><i data-i="a-arrow-up"></i></button><button id="showEdit" class="flat icon" title="临时编辑讲稿"><i data-i="square-pen"></i></button></div><article id="reading" class="prose"></article><textarea id="liveNote" hidden spellcheck="false" placeholder="输入当前页的讲稿…" aria-label="放映时编辑讲稿"></textarea></div>
+</div>
+<div class="showfoot row"><button class="icon flat" id="showGrid" title="私下浏览页面 (G)"><i data-i="layout-grid"></i></button><button id="black" class="icon flat" title="观众屏黑屏 (B)"><i data-i="square"></i></button><div class="flex"></div><div id="liveTools" class="group toolbar"></div><div class="flex"></div><button id="showPrev" class="soft icon" title="上一页"><i data-i="chevron-left"></i></button><button id="showNext" class="soft icon" title="下一页"><i data-i="chevron-right"></i></button></div>
+<div id="progress"><div></div></div>
+</div>
+<div id="veil" hidden class="night"><div id="veilBody"></div></div>
+<div id="dropMask" hidden><div><i data-i="files"></i>松开以导入 PDF、讲稿或 Eliune 项目</div></div>
+<input id="files" type="file" accept=".pdf,.md,.markdown,.txt,.folio" multiple hidden>
+<div id="menu" hidden></div>
+<dialog id="modal"><div class="modalhead row"><h2></h2><div class="flex"></div><button class="flat icon" title="关闭" id="close"><i data-i="x"></i></button></div><div id="body"></div><div id="actions" class="row"></div></dialog>
+<div id="toast" hidden role="status"></div>
+@@SCRIPTS@@
+</body>
+</html>

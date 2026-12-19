@@ -1,0 +1,35 @@
+// Eliune Windows application resources (UTF-8).
+#pragma code_page(65001)
+LANGUAGE 0x04, 0x02
+
+1 ICON "Eliune.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,2,9,0
+PRODUCTVERSION 0,2,9,0
+FILEFLAGSMASK 0x3FL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "FileDescription", "Eliune 演讲工作台\0"
+            VALUE "FileVersion", "0.2.9.0\0"
+            VALUE "InternalName", "Eliune\0"
+            VALUE "OriginalFilename", "Eliune.exe\0"
+            VALUE "ProductName", "Eliune\0"
+            VALUE "ProductVersion", "0.2.9.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
+
+101 RCDATA "../../docs/Eliune.html"
+1 24 "Eliune.manifest"

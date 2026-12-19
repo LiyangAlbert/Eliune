@@ -1,0 +1,49 @@
+# Eliune
+
+用浏览器放映 Beamer 和 PDF。观众看幻灯片，演讲者可以查看下一页、逐页讲稿和计时。
+
+[打开 Eliune](https://liyangalbert.github.io/Eliune/) · [Windows 免安装版](https://liyangalbert.github.io/Eliune/Eliune-0.2.9-x64.exe) · [示例讲稿](tests/orpheus.md)
+
+## 开始使用
+
+1. 拖入 PDF 和可选的 Markdown 讲稿。点击右侧讲稿即可编辑。
+2. 按 `R` 单屏排练。双屏放映时，先在 Windows 或 macOS 中开启扩展显示，再点击「放映」，将观众窗口移到投影屏并全屏。
+3. 用方向键翻页，按 `Esc` 结束。要保留课件、笔迹和讲稿，在「导出」中选择「保存完整项目」。
+
+课件和讲稿在本地处理。浏览器记录不会跨站点或设备同步，迁移时请使用 `.folio` 文件。「复制给 AI」只准备文本，由你决定是否发送。
+
+## 逐页讲稿
+
+用原始 PDF 页码分段。Beamer 的逐步显示按实际 PDF 页面计数，时长按秒填写，可省略。
+
+```markdown
+## 第1页｜开场
+
+<!-- duration: 30 -->
+
+介绍今天要讨论的问题。
+
+## 第2页｜方法
+
+说明关键假设。
+```
+
+## 离线使用
+
+从网页的「导出」菜单下载离线网页或 Windows 版。离线网页可直接在桌面浏览器打开。Windows x64 版未签名，优先使用本机 Edge 或 Chrome。
+
+## 本地构建
+
+使用 Node.js 22.13+、npm 和 Python 3。在仓库根目录运行以下命令。
+
+```sh
+npm ci --prefix src --ignore-scripts --omit=optional
+python3 src/build.py
+node tests/app.cjs --brand=Eliune
+node tests/app.cjs docs/Eliune.html --brand=Eliune
+python3 -m http.server 8080 --bind 127.0.0.1 --directory docs
+```
+
+GitHub Pages 使用 `main` 分支的 `/docs` 目录。更新离线网页后，用 Zig 0.14.1 运行 `sh src/windows/build.sh` 重新生成 Windows 版。
+
+应用使用 PDF.js、KaTeX、Marked、DOMPurify 和 Lucide。第三方许可随网页和离线版提供。
