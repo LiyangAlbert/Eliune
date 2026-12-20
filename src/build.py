@@ -1,5 +1,5 @@
 from pathlib import Path
-import sys,re,json,base64,shutil
+import sys,re,json,base64,shutil,subprocess
 root=Path(__file__).resolve().parent
 dep=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else root/'node_modules'
 def b64(p):return base64.b64encode(p.read_bytes()).decode()
@@ -21,7 +21,7 @@ def build():
     print('Icons:',len(syms))
     light=''.join(js((dep/x).read_text()) for x in ['marked/lib/marked.umd.js','dompurify/dist/purify.min.js'])
     scripts=light+js((kd/'katex.min.js').read_text())
-    cr='\n\n'.join(str(f.relative_to(dep))+'\n'+f.read_text(errors='replace') for f in [dep/'marked/LICENSE.md',dep/'dompurify/LICENSE',dep/'lucide-static/LICENSE',kd.parent/'LICENSE',pd/'LICENSE',*pd.glob('*/LICENSE*')])
+    cr='\n\n'.join(str(f.relative_to(dep))+'\n'+f.read_text(errors='replace') for f in [dep/'marked/LICENSE.md',dep/'dompurify/LICENSE',dep/'lucide-static/LICENSE',kd.parent/'LICENSE',pd/'LICENSE',dep/'@web-ppt/core/LICENSE',dep/'@web-ppt/viewer-core/LICENSE',dep/'fflate/LICENSE',*pd.glob('*/LICENSE*')])
     orpheus=json.loads((root/'orpheus/slides.json').read_text())
     prior_notes=json.loads((root/'orpheus/notes-026.json').read_text())
     notes_028=json.loads((root/'orpheus/notes-028.json').read_text())
@@ -35,17 +35,22 @@ def build():
     symbol=(root/'mark.svg').read_text().replace('role="img" aria-label="Eliune"','aria-hidden="true"')
     html=html.replace('@@SYMBOL@@',symbol).replace('@@WORDMARK@@',(root/'wordmark.svg').read_text())
     html=html.replace('@@ICON@@',uri(root/'favicon.svg')).replace('@@STYLE@@',(root/'ui.css').read_text())
-    offline=data+define('sampleImages',list(map(uri,samples)))+define('legacyImages',list(map(uri,legacy)))+define('pdfModules',[b64(pd/'legacy/build'/f'pdf{n}.min.mjs') for n in ['','.worker']])+define('fontData',fonts)
-    portable=html.replace('@@KATEXCSS@@',css).replace('@@SCRIPTS@@',scripts+js(offline)+js(app))
-    (dist/'Eliune.html').write_text(portable)
     assets=dist/'engine'
     assets.mkdir(exist_ok=True)
+    power=assets/'powerpoint.js'
+    options = dict(entryPoints=[str(root/'powerpoint.js')],bundle=True,minify=True,target='es2022',
+                   format='esm',outfile=str(power),nodePaths=[str(dep)])
+    subprocess.run(['node',str(root/'pack-ppt.cjs'),
+                    str(dep/'esbuild'),json.dumps(options)],check=True)
+    offline=data+define('pptModule',b64(power))+define('sampleImages',list(map(uri,samples)))+define('legacyImages',list(map(uri,legacy)))+define('pdfModules',[b64(pd/'legacy/build'/f'pdf{n}.min.mjs') for n in ['','.worker']])+define('fontData',fonts)
+    portable=html.replace('@@KATEXCSS@@',css).replace('@@SCRIPTS@@',scripts+js(offline)+js(app))
+    (dist/'Eliune.html').write_text(portable)
     for f in files:shutil.copyfile(f,assets/f.name)
     for n in ['','.worker']:
         shutil.copyfile(pd/'legacy/build'/f'pdf{n}.min.mjs',assets/f'pdf{n}.js')
     for f in legacy:shutil.copyfile(f,assets/f.name)
     for f in samples[1:]:shutil.copyfile(f,assets/('orpheus-mist-'+f.name))
-    online=data+define('sampleImages',[uri(samples[0])]+['./engine/orpheus-mist-'+f.name for f in samples[1:]])+define('legacyImages',['./engine/'+f.name for f in legacy])+'const pdfModules=null, fontData=null;'
+    online=data+define('sampleImages',[uri(samples[0])]+['./engine/orpheus-mist-'+f.name for f in samples[1:]])+define('legacyImages',['./engine/'+f.name for f in legacy])+'const pdfModules=null, fontData=null, pptModule=null;'
     (assets/'formula.css').write_text(css)
     shutil.copyfile(kd/'katex.min.js',assets/'formula.js')
     shell=html.replace("img-src data:", "img-src 'self' data:").replace('@@KATEXCSS@@','').replace("script-src 'unsafe-inline'", "script-src 'self' 'unsafe-inline'").replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'").replace("worker-src blob:", "worker-src 'self' blob:")

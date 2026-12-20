@@ -1106,6 +1106,7 @@ main {
 .zoomed .paper[data-tool="pointer"]:active {
   cursor: grabbing;
 }
+.paper.pending .ppt-frame { pointer-events:none }
 .paper.pending canvas {
   opacity: 0.68;
   transition: opacity 0.14s 0.13s;
@@ -1482,7 +1483,7 @@ main {
 .thumb .tile {
   aspect-ratio: 16/9 !important;
 }
-.tile.waiting::after {
+.tile.waiting.visible::after {
   content: "";
   position: absolute;
   left: calc(50% - 3px);
@@ -2835,4 +2836,27 @@ body[data-theme="dark"] .import-options [aria-selected="true"] {
 @media(max-width:680px) {
   .import-grid {grid-template-columns:1fr; gap:5px}
   .import-grid > section {height: max(205px,29vh)}
+}
+
+/* The active PowerPoint slide sits below ink and never includes notes. */
+.paper[data-tool="pointer"]:has(.ppt-frame) .ink {pointer-events:none}
+.paper:has(.ppt-frame)::after {display:none}
+.paper:has(.ppt-frame) canvas:first-child {visibility:hidden}
+#modal.ppt-check {width:min(418px,94vw)}
+.ppt-info {display:flex;align-items:center;gap:12px;padding:10px 4px;font-size:14px}
+.ppt-info .ic {width:17px;height:17px;color:var(--muted)}
+.ppt-info b {margin-left:auto;font-weight:550;font-variant-numeric:tabular-nums;color:var(--blue)}
+.ppt-check #body p {font-size:14px;line-height:1.75;margin:14px 2px 6px;color:var(--muted)}
+
+.deskfoot:has(#deskPlay:not([hidden])) {container-type:inline-size}
+#deskPlay {color:var(--blue);gap:6px;min-width:70px;font-size:13px;font-variant-numeric:tabular-nums}
+#deskPlay .ic {height:15px;width:15px}
+@container (max-width:735px) {
+  #deskPlay span {display:none}
+  #deskPlay {min-width:30px;padding:0 6px}
+  .deskfoot .start:has(#deskPlay:not([hidden])) {gap:4px}
+  .deskfoot .start:has(#deskPlay:not([hidden])) #mark span {display:none}
+}
+@container (max-width:550px) {
+  .deskfoot .start:has(#deskPlay:not([hidden])) .zoom {display:none}
 }
