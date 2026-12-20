@@ -1,6 +1,6 @@
 {
   "name": "eliune",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "dependencies": {
     "@web-ppt/core": "0.8.0",

@@ -6,6 +6,19 @@ def b64(p):return base64.b64encode(p.read_bytes()).decode()
 def uri(p):return 'data:image/svg+xml;base64,'+b64(p)
 def js(s):return '<script>'+s.replace('</script','<\\/script')+'\n</script>'
 def define(var,x):return 'const '+var+'='+json.dumps(x,ensure_ascii=False,separators=(',',':'))+';\n'
+def build_pdf_worker(pd,assets):
+    # Modify only the emitted copy. If the upstream adapter changes, leave
+    # its decoder untouched until the corresponding tests are reviewed.
+    worker=(pd/'legacy/build/pdf.worker.min.mjs').read_text()
+    hook='async#ue(e,t){const r=await this.image.getTransferableImage();'
+    if (json.loads((pd/'package.json').read_text())['version']=='5.4.624'
+            and worker.count(hook)==1):
+        worker=worker.replace(hook,hook[:-1]+'||await eliuneJpegBitmap(this,e,t);')
+        worker+='\n'+(root/'pdf-jpeg.js').read_text()
+    else:
+        print('PDF worker changed. Using the original image decoder.')
+    (assets/'pdf.worker.js').write_text(worker)
+    shutil.copyfile(pd/'legacy/build/pdf.min.mjs',assets/'pdf.js')
 def build():
     html=(root/'index.html').read_text()
     app=(root/'main.js').read_text()
@@ -42,12 +55,11 @@ def build():
                    format='esm',outfile=str(power),nodePaths=[str(dep)])
     subprocess.run(['node',str(root/'pack-ppt.cjs'),
                     str(dep/'esbuild'),json.dumps(options)],check=True)
-    offline=data+define('pptModule',b64(power))+define('sampleImages',list(map(uri,samples)))+define('legacyImages',list(map(uri,legacy)))+define('pdfModules',[b64(pd/'legacy/build'/f'pdf{n}.min.mjs') for n in ['','.worker']])+define('fontData',fonts)
+    build_pdf_worker(pd,assets)
+    offline=data+define('pptModule',b64(power))+define('sampleImages',list(map(uri,samples)))+define('legacyImages',list(map(uri,legacy)))+define('pdfModules',[b64(assets/'pdf.js'),b64(assets/'pdf.worker.js')])+define('fontData',fonts)
     portable=html.replace('@@KATEXCSS@@',css).replace('@@SCRIPTS@@',scripts+js(offline)+js(app))
     (dist/'Eliune.html').write_text(portable)
     for f in files:shutil.copyfile(f,assets/f.name)
-    for n in ['','.worker']:
-        shutil.copyfile(pd/'legacy/build'/f'pdf{n}.min.mjs',assets/f'pdf{n}.js')
     for f in legacy:shutil.copyfile(f,assets/f.name)
     for f in samples[1:]:shutil.copyfile(f,assets/('orpheus-mist-'+f.name))
     online=data+define('sampleImages',[uri(samples[0])]+['./engine/orpheus-mist-'+f.name for f in samples[1:]])+define('legacyImages',['./engine/'+f.name for f in legacy])+'const pdfModules=null, fontData=null, pptModule=null;'

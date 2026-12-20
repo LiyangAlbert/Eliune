@@ -66,11 +66,11 @@ function fixture() {
   return {ctx,file,mod,tasks,workers,prompts,slices,timers,fire,resolve,get fullReads(){return fullReads;}};
 }
 
-test('large documents start with a bounded header and only read the exact requested offsets',async()=>{
+test('large documents read only the header, the bounded tail and exact requested offsets',async()=>{
   const f=fixture();
   const doc=await f.resolve(f.ctx.openPDF(f.file));
   const opt=f.tasks[0].options;
-  assert.deepEqual(f.slices,[[0,chunk]]);
+  assert.deepEqual(f.slices,[[0,chunk],[16*chunk,f.file.size]]);
   assert.equal(f.fullReads,0);
   assert.equal(opt.range.length,f.file.size);
   assert.equal(opt.range.initialData.length,chunk);
@@ -80,7 +80,149 @@ test('large documents start with a bounded header and only read the exact reques
   assert.deepEqual(opt.range.chunks,[[f.file.size-729,729,42]]);
   await doc.destroy();
   await opt.range.requestDataRange(4,12);
+  assert.deepEqual(f.slices.at(-1),[f.file.size-729,f.file.size]);
+  assert.equal(f.slices.length,3);
+});
+
+test('aligned EOF data is started before the library resolves, reused once, then released',async()=>{
+  const f=fixture(), load=Promise.withResolvers();
+  f.ctx.lib=()=>load.promise;
+  f.file.size=32*chunk;
+  const open=f.ctx.openPDF(f.file);
+  await tick();
+  assert.deepEqual(f.slices,[[0,2*chunk],[30*chunk,32*chunk]]);
+  assert.equal(f.tasks.length,0);
+  load.resolve(f.mod);
+  await tick();
+  const {range}=f.tasks[0].options;
+  await range.requestDataRange(30*chunk,32*chunk);
   assert.equal(f.slices.length,2);
+  assert.deepEqual(range.chunks,[[30*chunk,2*chunk,42]]);
+  const doc=await f.resolve(open);
+  await range.requestDataRange(30*chunk,32*chunk);
+  assert.equal(f.slices.length,3);
+  await doc.destroy();
+});
+
+test('speculative EOF failures or truncation retry the exact requested chunk without reloading',async()=>{
+  for (const mode of ['throw','reject','short']) {
+    const f=fixture(),read=f.file.slice;
+    let attempts=0;
+    f.file.slice=(start,end)=>{
+      if (start===0 || ++attempts>1) return read(start,end);
+      if (mode==='throw') throw Error('hint unavailable');
+      return {arrayBuffer:async()=>{
+        if (mode==='reject') throw Error('hint failed');
+        return new ArrayBuffer(11);
+      }};
+    };
+    const open=f.ctx.openPDF(f.file);
+    await tick();
+    const {range}=f.tasks[0].options;
+    await range.requestDataRange(16*chunk,f.file.size);
+    assert.equal(attempts,2);
+    assert.deepEqual(range.chunks,[[16*chunk,chunk/4,42]]);
+    const doc=await f.resolve(open);
+    assert.equal(f.ctx.session(doc).compat,false);
+    assert.equal(f.fullReads,0);
+    await doc.destroy();
+  }
+});
+
+test('a delayed header does not start new I/O after its open deadline expires',async()=>{
+  const f=fixture(),read=Promise.withResolvers();
+  let slices=0;
+  f.file.slice=()=>{slices++;return {arrayBuffer:()=>read.promise};};
+  const pending=f.ctx.openPDF(f.file,false,true);
+  await tick();f.fire(5200);
+  const d=await f.resolve(pending);
+  read.resolve(new ArrayBuffer(chunk));await tick();
+  assert.equal(slices,1);
+  assert.equal(f.fullReads,1);
+  await d.destroy();
+});
+
+// Keep real ownership, timer, error and warm-up code. Only the actual
+// module import and browser Worker are replaced with controllable promises.
+function cold() {
+  const f=fixture(),module=Promise.withResolvers(),ports=[],imports=[];
+  f.mod.GlobalWorkerOptions={};
+  f.mod.PDFWorker=class extends f.mod.PDFWorker {
+    constructor({port}){super();this.port=port;}
+  };
+  Object.assign(f.ctx,{
+    location:{href:'https://example.org/Eliune/'},URL,pdfModules:null,docPromise:null,
+    loadScript:url=>{imports.push(url);return module.promise;},
+    Worker:class {
+      constructor(url,options){this.url=url;this.type=options.type;this.closed=0;ports.push(this);}
+      terminate(){this.closed++;}
+      ready(){this.onmessage({data:{action:'ready',targetName:'main'}});}
+    },
+  });
+  const setup=src.slice(src.indexOf('async function startPDFPort('),src.indexOf('// The demo and Beamer'));
+  vm.runInContext(setup.replace('import(','loadScript('),f.ctx);
+  return {f,module,ports,imports};
+}
+
+test('cold starts overlap both downloads and keep one borrowed port until the final idle timeout',async()=>{
+  const {f,module,ports,imports}=cold();
+  const a=f.ctx.lib(),b=f.ctx.openPDF(f.file);
+  assert.deepEqual(imports,['./engine/pdf.js']);
+  assert.equal(ports.length,1);
+  assert.equal(ports[0].url,'https://example.org/Eliune/engine/pdf.worker.js?v=052');
+  assert.equal(ports[0].type,'module');
+  ports[0].ready();
+  await tick();
+  assert.equal(f.workers.length,0);
+  module.resolve(f.mod);
+  await a;
+  const doc=await f.resolve(b);
+  assert.equal(f.workers.length,1);
+  assert.equal(f.tasks[0].options.worker.port,ports[0]);
+  assert.equal(f.mod.GlobalWorkerOptions.workerSrc,ports[0].url);
+  assert.equal(f.timers.size,0);
+  await doc.destroy();
+  assert.equal(ports[0].closed,0);
+  f.fire(15000);
+  assert.equal(ports[0].closed,1);
+  assert.equal(f.workers[0].destroyed,true);
+});
+
+test('offline, blocked and unresponsive parallel workers defer to the built-in loader',async()=>{
+  for (const mode of ['local','blocked','error','timeout','unknown']) {
+    const {f,module,ports}=cold();
+    if (mode==='local') f.ctx.location.href='file:///offline/Eliune.html';
+    if (mode==='blocked') f.ctx.Worker=class {constructor(){throw Error('denied');}};
+    const open=f.ctx.openPDF(f.file);
+    module.resolve(f.mod);
+    if (mode==='timeout') f.fire(8500);
+    if (mode==='error') ports[0].onerror();
+    if (mode==='unknown') ports[0].onmessage({data:{action:'other'}});
+    const doc=await f.resolve(open);
+    assert.equal(f.tasks[0].options.worker.port,null);
+    assert.equal(f.ctx.session(doc).compat,false);
+    assert.equal(ports.length,mode==='local'||mode==='blocked'?0:1);
+    for (const port of ports) assert.equal(port.closed,1);
+    await doc.destroy();f.fire(15000);
+  }
+});
+
+test('a failed API import releases a speculative worker and permits a new attempt',async()=>{
+  const {f,module,ports,imports}=cold();
+  const failed=f.ctx.lib();
+  module.reject(Error('bad import'));
+  await assert.rejects(failed,/bad import/);
+  ports[0].ready();
+  await tick();
+  assert.equal(ports[0].closed,1);
+  assert.equal(f.workers.length,0);
+  f.ctx.loadScript=url=>{imports.push(url);return Promise.resolve(f.mod);};
+  const retry=f.ctx.lib();
+  ports[1].ready();
+  await retry;
+  f.fire(15000);
+  assert.equal(ports[1].closed,1);
+  assert.equal(imports.length,2);
 });
 
 test('negative, noninteger, out-of-bounds and empty ranges stop once and never reach the File',async()=>{
