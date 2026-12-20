@@ -450,7 +450,7 @@ addEventListener("pagehide", () => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && meta) flushChanges();
-  else if (meta) { laterThumbs(); resumeDisplay(); }
+  else if (meta) { laterThumbs(0); resumeDisplay(); }
 });
 const cache = new Map(),
   jobs = new Map(),
@@ -501,7 +501,7 @@ async function startPDFPort(url) {
 }
 async function lib() {
   if (!docPromise) {
-    const url=pdfModules ? packSource(pdfModules[1]) : new URL("./engine/pdf.worker.js?v=052",location.href).href;
+    const url=pdfModules ? packSource(pdfModules[1]) : new URL("./engine/pdf.worker.js?v=053",location.href).href;
     const api=import(pdfModules ? packSource(pdfModules[0]) : "./engine/pdf.js");
     const worker=startPDFPort(url);
     docPromise=Promise.all([api,worker]).then(([mod,port])=>{
@@ -525,7 +525,7 @@ function isOffice(doc = pdf) {
 async function openSlides(f, notesOnly = false) {
   if (!officeName.test(f.name)) return openPDF(f);
   if (!officeModule) {
-    const src = pptModule ? packSource(pptModule) : "./engine/powerpoint.js";
+    const src = pptModule ? packSource(pptModule) : "./engine/powerpoint.js?v=053";
     // The portable edition also starts its thumbnail worker from this URL.
     officeModule = import(src).catch(e=>{
       if (pptModule) URL.revokeObjectURL(src);
@@ -732,17 +732,39 @@ function releaseDecoder(lease,broken=false) {
     lease.port?.terminate();
   },decoder!==lease ? 0 : 15000);
 }
-function deadline(promise,ms,abort) {
+function deadline(promise,ms,abort,advancing) {
   let timer;
   const timeout=new Promise((_,reject)=>{
-    timer=setTimeout(()=>{
+    const check=()=>{
+      if (advancing?.()) {
+        timer=setTimeout(check,ms);
+        return;
+      }
       const e=Error("等待绘制超时");
       e.name="TimeoutError";
       reject(e);
       try { Promise.resolve(abort?.()).catch(()=>{}); } catch {}
-    },ms);
+    };
+    timer=setTimeout(check,ms);
   });
   return Promise.race([promise,timeout]).finally(()=>clearTimeout(timer));
+}
+// Allow a slow raster to finish as long as new operators are being painted.
+// A progress-free interval still trips the original watchdog. Also bound the
+// number of renewals for a document producing an endless stream of operators.
+function paintWatch(job,renewals) {
+  let previous=0;
+  return ()=>{
+    if (!job || job.cancelled || renewals--<=0) return false;
+    const progress=(job.progress||0)+(job.poster?.progress||0);
+    const advanced=progress>previous || job.inWorker || job.poster?.inWorker;
+    previous=progress;
+    return advanced;
+  };
+}
+function watchRaster(pending,renewals) {
+  for (const job of jobs.values())
+    if (job.promise===pending) return paintWatch(job,renewals);
 }
 // The last-page check walks every sibling in a flat /Kids array. Detect
 // only the common uncompressed case. This is an I/O hint, never a parser.
@@ -761,7 +783,7 @@ async function openPDF(f,compat=false,quiet=false) {
   let partial=!compat && f.size>=64*mb && !!f.slice;
   const chunk=f.size>=128*mb ? 8*mb : 4*mb;
   const timeout=quiet ? 5200 : 35000;
-  const info={auth:false,compat,broken:false};
+  const info={file:f,auth:false,compat,broken:false};
   let task, range, lease, opened, tail, expired=false;
   try {
     // Don't wait for the decoder before continuing I/O. The cross-reference
@@ -780,6 +802,7 @@ async function openPDF(f,compat=false,quiet=false) {
       return head;
     };
     const [mod,data]=await deadline(Promise.all([lib(),read()]),timeout);
+    if (mod.version==="5.4.624") info.graphics=mod;
     lease=compat ? null : acquireDecoder(mod);
     let rejectRead;
     const failed=new Promise((_,reject)=>{rejectRead=reject;});
@@ -813,6 +836,7 @@ async function openPDF(f,compat=false,quiet=false) {
       if (disposal) return disposal;
       // Stop range delivery immediately. A closed document is no longer
       // usable, but a successful normal close can still reuse its worker.
+      info.renderer?.close();
       const broken=info.broken;
       info.broken=expired=true;
       range?.abort();
@@ -834,6 +858,198 @@ async function openPDF(f,compat=false,quiet=false) {
       return openPDF(f,true,quiet);
     throw e;
   }
+}
+function makePdfFilter(task,OPS,Util) {
+  // PDF.js 5.4 prepares tiling patterns even for fully clipped fills. Keep
+  // its own clip and graphics state intact, and default to painting.
+  const keys=["dependency","paintFormXObjectBegin","paintFormXObjectEnd","beginGroup","endGroup",
+    "constructPath","fill","eoFill","fillStroke","eoFillStroke"];
+  if (!keys.every(k=>Number.isInteger(OPS?.[k])) ||
+      typeof Util?.transform!=="function" || typeof Util.axialAlignedBoundingBox!=="function") return ()=>true;
+  const validBox=b=>b?.length===4 && Number.isFinite(b[0]) && Number.isFinite(b[1]) &&
+    Number.isFinite(b[2]) && Number.isFinite(b[3]) && b[0]<b[2] && b[1]<b[3];
+  const validMatrix=m=>m?.length===6 && Array.prototype.every.call(m,Number.isFinite) &&
+    Number.isFinite(m[0]*m[3]-m[1]*m[2]) && m[0]*m[3]!==m[1]*m[2];
+  let depth=0, parent=null;
+  return i=>{
+    try {
+      const list=task?.operatorList, op=list?.fnArray?.[i];
+      if (op===OPS.dependency || op==null) return true;
+      const form=op===OPS.paintFormXObjectBegin;
+      // A form can span several streamed batches. Always let PDF.js
+      // resolve dependencies, including repeated attempts at the same one.
+      if (depth) {
+        if (form) depth++;
+        else if (op===OPS.paintFormXObjectEnd) depth--;
+        return false;
+      }
+      const g=task.gfx;
+      if (op===OPS.endGroup && g?.groupLevel===1) parent=null;
+      if (op===OPS.beginGroup && g?.groupLevel===0) parent=null;
+      if (!form && op!==OPS.constructPath && op!==OPS.beginGroup) return true;
+      if (g?.contentVisible!==true || g.inSMaskMode!==false || g.current?.activeSMask ||
+          g.pendingClip!==null || !validBox(g.current?.clipBox)) return true;
+      const args=list.argsArray?.[i];
+      if (op===OPS.beginGroup) {
+        if (g.groupLevel===0 && args?.[0]?.smask===null && g.ctx)
+          parent={ctx:g.ctx,clip:g.current.clipBox.slice()};
+        return true;
+      }
+      if (form ? g.groupLevel!==0 : g.current.patternFill!==true ||
+          (g.groupLevel!==0 && g.groupLevel!==1)) return true;
+      const box=args?.[form?1:2];
+      if (!validBox(box)) return true;
+      const stroke=!form && (args[0]===OPS.eoFillStroke || args[0]===OPS.fillStroke);
+      if (!form && !stroke && args[0]!==OPS.fill && args[0]!==OPS.eoFill) return true;
+      if (!form && g.pendingEOFill && args[0]!==OPS.eoFill && args[0]!==OPS.eoFillStroke) return true;
+      const {a,b,c,d,e,f}=g.ctx.getTransform();
+      let matrix=[a,b,c,d,e,f];
+      if (!validMatrix(matrix)) return true;
+      if (form && args[0]!==null) {
+        if (!validMatrix(args[0])) return true;
+        matrix=Util.transform(matrix,args[0]);
+        if (!validMatrix(matrix)) return true;
+      }
+      const range=[Infinity,Infinity,-Infinity,-Infinity];
+      Util.axialAlignedBoundingBox(box,matrix,range);
+      let clip=g.current.clipBox;
+      // A transparency group has a fresh clip on its scratch canvas.
+      // Map its bounds back only when the parent adds a pure translation.
+      if (g.groupLevel===1) {
+        if (!parent || g.groupStack?.length!==1 || g.groupStack[0]!==parent.ctx) return true;
+        const p=parent.ctx.getTransform();
+        if (p.a!==1 || p.b!==0 || p.c!==0 || p.d!==1 ||
+            !Number.isFinite(p.e) || !Number.isFinite(p.f)) return true;
+        clip=parent.clip;
+        range[0]+=p.e; range[2]+=p.e; range[1]+=p.f; range[3]+=p.f;
+      }
+      if (!validBox(range)) return true;
+      let margin=2; // Leave antialiasing and rounding at the clip edges alone.
+      if (stroke) {
+        const width=g.current.lineWidth, miter=g.ctx.miterLimit;
+        if (!Number.isFinite(width) || width<0 || !Number.isFinite(miter) || miter<=0 ||
+            typeof g.current.strokeColor==="object") return true;
+        // Include PDF.js's one-device-pixel minimum, even under skew.
+        const x=Math.hypot(a,b), y=Math.hypot(c,d);
+        margin+=Math.max(width*(x+y),2*x*y/Math.abs(a*d-b*c))*Math.max(2,miter);
+        if (!Number.isFinite(margin)) return true;
+      }
+      if (range[2]<clip[0]-margin || range[3]<clip[1]-margin ||
+          range[0]>clip[2]+margin || range[1]>clip[3]+margin) {
+        if (form) depth=1;
+        return false;
+      }
+    } catch {
+      parent=null;
+    }
+    return true;
+  };
+}
+// Some clipped figures contain many copies of an entire source PDF. Even a
+// thumbnail can reach a six-figure op count. Inspect each new batch before
+// it runs: a single nested tiling pattern can already block the UI thread.
+function denseFigure(list,scan) {
+  const ops=list?.fnArray;
+  if (!ops || ops.length<=scan.index) return false;
+  if (ops.length>=12000) return true;
+  // OPS constants in the pinned PDF.js 5.4 build.
+  for (;scan.index<ops.length;scan.index++) {
+    const op=ops[scan.index];
+    if (op===74) scan.depth++; // paintFormXObjectBegin
+    else if (op===75) scan.depth--; // paintFormXObjectEnd
+    else if (op===76 && scan.depth>=3 && !list.lastChunk) return true; // beginGroup
+    else if (op===91 && ++scan.paths>=900) return true; // constructPath
+    else if ((op===53 || op===55) && list.argsArray?.[scan.index]?.[0]==="TilingPattern" &&
+             (scan.depth>=2 || ++scan.tiles>=6)) return true;
+  }
+  return false;
+}
+// One document-scoped raster worker. Send a Blob once, never the notes.
+// Only the active task enters WASM. Superseded queued jobs drop immediately.
+function figureWorker(info,pages) {
+  let port,url,active,ready=false,disposed=false,timer,serial=0;
+  const queue=[];
+  function close(failed=false) {
+    if (disposed) return;
+    disposed=true;
+    clearTimeout(timer);
+    port?.terminate();
+    if (url) URL.revokeObjectURL(url);
+    if (info.renderer===api) info.renderer=null;
+    if (failed) info.backoff=performance.now()+30000;
+    active?.resolve(null);
+    for (const item of queue.splice(0)) item.resolve(null);
+    active=null;
+  }
+  function pump() {
+    if (disposed || !ready || active) return;
+    clearTimeout(timer);
+    if (!queue.length) {
+      timer=setTimeout(()=>close(),modestMemory ? 20000 : 60000);
+      return;
+    }
+    const first=queue.findIndex(x=>x.id===meta.page);
+    active=queue.splice(Math.max(0,first),1)[0];
+    const {key,id,width,height,job}=active;
+    if (job) job.progress++;
+    timer=setTimeout(()=>close(true),6500);
+    try {port.postMessage({key,id,width,height});} catch {close(true);}
+  }
+  function paint(id,width,height,job) {
+    return new Promise(resolve=>{
+      if (disposed || job?.cancelled) return resolve(null);
+      const item={id,width,height,job,resolve,key:++serial};
+      if (job) {
+        job.progress=(job.progress||0)+1;
+        job.task={cancel(){
+          const at=queue.indexOf(item);
+          if (at!==-1) queue.splice(at,1);
+          resolve(null);
+        }};
+      }
+      queue.push(item);
+      pump();
+    });
+  }
+  const api={close,paint};
+  try {
+    if (nativeModule)
+      url=URL.createObjectURL(new Blob([nativeModule],{type:"text/javascript"}));
+    port=new Worker(url || new URL("./engine/pdf-native.js?v=053",location.href),{type:"module"});
+    port.onerror=port.onmessageerror=()=>close(true);
+    port.onmessage=({data})=>{
+      if (disposed) return;
+      if (data?.error || !data) return close(true);
+      if (!ready && data.ready) {
+        ready=true;
+        if (url) {URL.revokeObjectURL(url);url=null;}
+        return pump();
+      }
+      const item=active;
+      if (!item || data.key!==item.key || !(data.pixels instanceof ArrayBuffer) ||
+          data.pixels.byteLength!==4*item.width*item.height) return close(true);
+      active=null;
+      item.resolve(data.pixels);
+      pump();
+    };
+    timer=setTimeout(()=>close(true),8500);
+    port.postMessage({file:info.file,pages});
+    return api;
+  } catch {close(true);return null;}
+}
+async function renderFigure(info,d,id,c,job) {
+  const worker=info.renderer ||= figureWorker(info,d.numPages);
+  if (!worker) return false;
+  try {
+    if (job) job.inWorker=true;
+    const pixels=await worker.paint(id,c.width,c.height,job);
+    if (!pixels || job?.cancelled || pdf!==d) return false;
+    const ctx=c.getContext("2d");
+    if (!ctx || ctx.isContextLost?.()) return false;
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels),c.width,c.height),0,0);
+    return true;
+  } catch {return false;}
+  finally {if (job) {job.task=null;job.inWorker=false;}}
 }
 function pageText(id) {
   if (!id || !pdf || meta.pages[id - 1]?.loaded) return Promise.resolve();
@@ -989,43 +1205,78 @@ async function drawPage(id, small = false, goal = 1920, job = null) {
   const vp = pg.getViewport({ scale: W / v.width }),
     c = canvas(vp.width, vp.height);
   let task, painted=false;
+  const info=pdfSessions.get(d);
+  const eligible=info?.graphics && info.file && !info.auth && !info.broken &&
+    typeof Worker==="function" && typeof WebAssembly==="object" && typeof ImageData==="function" &&
+    !(info.backoff>performance.now()) && !info.unsupported?.has(id);
+  let useWorker=eligible && info.figures?.has(id);
   try {
-    task=pg.render({canvas:c, viewport:vp, annotationMode:0});
-    if (job) job.task=task;
-    // On the pinned PDF.js build, resume() still waits for another animation
-    // frame per group of operators. Use short cooperative slices for visible
-    // pages instead. Unknown renderers keep their native scheduling.
-    const internal=task._internalRenderTask;
-    const foreground=!small && meta.page===id;
-    if (internal?._useRequestAnimationFrame===true &&
-        (foreground || job?.visible || (!small && !show))) {
-      internal._useRequestAnimationFrame=false;
-      let start=performance.now();
-      task.onContinue=resume=>{
-        if (job?.cancelled || pdf!==d) return;
-        const time=performance.now();
-        const urgent=!small && meta.page===id;
-        const input=globalThis.navigator?.scheduling?.isInputPending?.();
-        if (!input && time-start<(urgent ? 6 : 3)) return resume();
-        const next=()=>{
-          if (job?.cancelled || pdf!==d) return;
-          start=performance.now();
-          resume();
+    for (;;) {
+      if (useWorker) {
+        painted=await renderFigure(info,d,id,c,job);
+        if (job?.cancelled || pdf!==d) return null;
+        if (painted) return c;
+        // A restricted browser, unsupported PDF or failed worker must not
+        // prevent the regular renderer from finishing the page.
+        if (!info.backoff || info.backoff<=performance.now())
+          (info.unsupported ||= new Set()).add(id);
+        c.width=c.width;
+        useWorker=false;
+      }
+      task=pg.render({canvas:c,viewport:vp,annotationMode:0});
+      if (job) job.task=task;
+      const internal=task._internalRenderTask;
+      if (internal?._useRequestAnimationFrame===true) {
+        // Follow actual progress instead of waiting one animation frame for
+        // every batch. Projection tabs may have their animation clocks paused.
+        internal._useRequestAnimationFrame=false;
+        // If the separate worker is unavailable, limit PDF.js work on
+        // nested diagrams to objects that can intersect the current clip.
+        const filter=()=>{
+          const {OPS,Util}=info.graphics;
+          internal._operationsFilter=makePdfFilter(internal,OPS,Util);
         };
-        if (typeof globalThis.scheduler?.yield==="function")
-          globalThis.scheduler.yield().then(next,next);
-        else setTimeout(next,0);
-      };
-    } else if (small && job) task.onContinue=resume=>{
-      if (job.cancelled || pdf!==d) return;
-      if (navigator.scheduling?.isInputPending?.()) setTimeout(()=>{
-        if (!job.cancelled && pdf===d) resume();
-      },12);
-      else resume();
-    };
-    await task.promise;
-    painted=!job?.cancelled && pdf===d;
-    return painted ? c : null;
+        if (info?.graphics && info.figures?.has(id)) filter();
+        const scan={index:0,paths:0,depth:0,tiles:0};
+        let start=performance.now(),last=0;
+        task.onContinue=resume=>{
+          if (job?.cancelled || pdf!==d || useWorker) return;
+          if (info?.graphics && !info.figures?.has(id) && denseFigure(internal.operatorList,scan)) {
+            (info.figures ||= new Set()).add(id);
+            if (eligible) {
+              useWorker=true;
+              task.cancel();
+              return;
+            }
+            filter();
+          }
+          if (job && internal.operatorListIdx>last) {
+            last=internal.operatorListIdx;
+            job.progress=(job.progress||0)+1;
+          }
+          const urgent=meta.page===id;
+          const input=globalThis.navigator?.scheduling?.isInputPending?.();
+          if (!input && performance.now()-start<(urgent ? 6 : 3)) return resume();
+          const next=()=>{
+            if (job?.cancelled || pdf!==d) return;
+            start=performance.now();
+            resume();
+          };
+          if (typeof globalThis.scheduler?.yield==="function")
+            globalThis.scheduler.yield().then(next,next);
+          else setTimeout(next,0);
+        };
+      }
+      try {await task.promise;}
+      catch (e) {
+        if (!useWorker || job?.cancelled || d!==pdf) throw e;
+        // The interrupted canvas may contain partial transforms or a group.
+        c.width=c.width;
+        continue;
+      }
+      painted=!job?.cancelled && pdf===d;
+      return painted ? c : null;
+    }
   } finally {
     if (job) job.task=null;
     if (!painted) releaseCanvas(c);
@@ -1115,12 +1366,21 @@ function imageFor(id, size = 1920) {
   if (c && c.request >= size) return Promise.resolve(remember(cache, id, c, 7));
   for (const job of jobs.values())
     if (job.id === id && job.size >= size) return job.promise;
-  // Promote the same page to high resolution without a competing paint.
-  if (thumbWork.has(id)) stopThumb(thumbWork.get(id));
+  // A PDF preview can be almost as expensive as the full page. Finish it
+  // once, then reuse the decoded operators for the requested resolution.
+  const poster=thumbWork.get(id);
+  if (poster && (!pdf || isOffice() || !poster.promise)) stopThumb(poster);
   const k = id + "-" + size,
     m = meta,
     job = { id, size, started:performance.now(), cancelled: false };
-  job.promise = drawPage(id, false, size, job)
+  const start=()=>job.cancelled || meta!==m ? null : drawPage(id,false,size,job);
+  const waiting=poster && !poster.cancelled;
+  if (waiting) job.poster=poster;
+  job.promise = (waiting ? poster.promise.then(()=>{
+    job.progress=(poster.progress||0)+1;
+    job.poster=null;
+    return start();
+  }) : start())
     .then((img) => {
       if (!img) return null;
       if (job.cancelled || meta!==m) { releaseCanvas(img); return null; }
@@ -1195,6 +1455,7 @@ function stopThumb(job) {
   clearTimeout(job.timer);
   if (thumbWork.get(job.id)===job) thumbWork.delete(job.id);
   job.cancelled=true;
+  job.finish?.();
   try { job.task?.cancel(80); } catch {}
 }
 function turnWindow(direction, count) {
@@ -1231,7 +1492,9 @@ function runThumbs() {
   const currentID=meta.page, direction=moved || 1;
   // If scrolling faster than a cold page can render, aim one or more pages
   // ahead. Never let a speculative job paint over a newer destination.
-  const depth = modestMemory ? 12 : 24;
+  // Limit distant PDF decodes: one large image can otherwise delay every
+  // closer page on the same decoder, even after its thumbnail is cancelled.
+  const depth = pdf && !office ? (modestMemory ? 5 : 8) : (modestMemory ? 12 : 24);
   const ahead=turnWindow(direction,rush ? 8 : depth);
   const back=turnWindow(-direction,rush ? 1 : 4);
   const seek=rush ? clamp(Math.ceil((nextDelay+16)/turnGap)+1,2,7) : 1;
@@ -1262,6 +1525,9 @@ function runThumbs() {
     }
   } else if (!threaded && (jobs.size || (!rush && renderedID!==currentID))) return;
   if ((!threaded && rush && office) || navigator.scheduling?.isInputPending?.()) return laterThumbs(38);
+  // A burst can leave only behind-the-cursor tiles waiting. No completion
+  // will wake the strip in that case, so schedule a single settled pass.
+  if (rush && waiting.length) laterThumbs(Math.max(1,Math.ceil(126-(performance.now()-lastTurn))));
   const painting=new Set([...jobs.values()].map(job=>job.id));
   let slots=1;
   if (localPDF && !rush && !show && (grid || visibleFirst)) {
@@ -1281,13 +1547,20 @@ function runThumbs() {
 }
 function startThumbnail(id,grid,visible,threaded) {
   const job={id,visible,start:performance.now(),cancelled:false}, m=meta;
+  job.promise=new Promise(resolve=>{job.finish=resolve;});
   thumbWork.set(id,job);
-  job.timer=setTimeout(()=>{
+  const advancing=paintWatch(job,2);
+  const expire=()=>{
     if (thumbWork.get(id)!==job) return;
+    if (advancing()) {
+      job.timer=setTimeout(expire,8500);
+      return;
+    }
     stopThumb(job);
     if (!document.hidden) failedPosters.add(id);
     laterThumbs(0);
-  },8500);
+  };
+  job.timer=setTimeout(expire,8500);
   const width=grid || !pdf ? 352 : (modestMemory ? 384 : 512);
   drawPage(id,true,width,job).then(img=>{
     if (!img) return;
@@ -1306,6 +1579,7 @@ function startThumbnail(id,grid,visible,threaded) {
     failedPosters.add(id);
   }).finally(()=>{
     clearTimeout(job.timer);
+    job.finish();
     if (thumbWork.get(id)!==job) return;
     thumbWork.delete(id);
     laterThumbs(visible || inBurst() || threaded ? 0 : 6);
@@ -1396,7 +1670,7 @@ function place(c) {
     player=null;
   }
   committed(meta.page,c);
-  paper.classList.remove("pending");
+  paper.classList.remove("pending","unpainted");
   sizePaper();
   refreshInk();
   if (initial && !show && moved && !quick) animateIn(paper,0,moved*5,160);
@@ -1447,6 +1721,10 @@ function render(navigate=false) {
   attemptedPosters.clear();
   const office=isOffice(), rush=navigate && !!pdf && inBurst();
   const paper=$(show ? "showpaper" : "paper");
+  if (!show) {
+    paper.classList.remove("unpainted");
+    paper.setAttribute?.("data-waiting","正在加载第 "+id+" 页");
+  }
   const low=cache.get(id) || thumbCache.get(id);
   const liveOffice=office && (!show || meta.effects);
   const interactive=liveOffice && show && (meta.autoSlides || pdf.timed?.(id)!==false);
@@ -1459,7 +1737,7 @@ function render(navigate=false) {
   staleJobs([id, route, ...(!rush ? [next,prev] : [])].filter(Boolean));
   if (navigate && !office && pdf && thumbWork.size) {
     for (const [page,job] of thumbWork) {
-      if ((!hold && page===id) || (!rush && ![next,prev,id].includes(page))) stopThumb(job);
+      if (!rush && ![next,prev,id].includes(page)) stopThumb(job);
     }
   }
   if (show) upcoming(next);
@@ -1497,6 +1775,7 @@ function cancelRaster(id) {
   for (const [key,job] of jobs) if (job.id===id) {
     jobs.delete(key);
     job.cancelled=true;
+    if (job.poster && thumbWork.get(id)===job.poster) stopThumb(job.poster);
     try { job.task?.cancel(); } catch {}
   }
   cache.delete(id);
@@ -1544,9 +1823,10 @@ async function paintTarget(n,id,width) {
     }
     const goal=attempt===0 ? width : Math.min(width,attempt===1 ? 1280 : 640);
     try {
-      const frame=await deadline(imageFor(id,goal),show ? 2600 : 5200,()=>{
+      const pending=imageFor(id,goal);
+      const frame=await deadline(pending,show ? 2600 : 5200,()=>{
         if (currentTarget(n,id)) cancelRaster(id);
-      });
+      },watchRaster(pending,show ? 7 : 4));
       if (!currentTarget(n,id)) return false;
       if (!frame) throw Error("页面绘制中断");
       place(frame);
@@ -1579,6 +1859,9 @@ function failedPage(n,id,error) {
     if (frame) remember(cache,previous,frame,7);
     go(previous,true);
     toast("第 "+id+" 页无法显示，已保留上一画面。继续翻页将跳过此页，可在总览重试。",5200);
+  } else if (!show) {
+    $("retryPage").textContent="重新加载第 "+id+" 页";
+    $("paper").classList.add("unpainted");
   } else toast("第 "+id+" 页无法显示，请翻页或在总览中重试",4200);
 }
 async function renderTarget(n,id) {
@@ -1591,7 +1874,7 @@ async function renderTarget(n,id) {
     lastMount=performance.now();
     sizePaper();
     committed(id,null);
-    paper.classList.remove("pending");
+    paper.classList.remove("pending","unpainted");
     releaseCanvas(q("canvas",paper));
     if (show) {
       prvFrame=null;
@@ -1656,7 +1939,7 @@ function warmRaster(id,width) {
       try { job.task?.cancel(80); } catch {}
       laterThumbs(0);
     }
-  }).catch(()=>null);
+  },watchRaster(pending,2)).catch(()=>null);
 }
 function onSize() {
   if (resizeFrame) return;
@@ -2048,6 +2331,8 @@ function go(id, reset = false) {
   if (!meta || !meta.order.includes(id)) return;
   clearTimeout(remoteClickTimer);
   const prev = meta.page;
+  if (id===prev && renderedID!==id && failedPosters.has(id)) reset=true;
+  if (reset || id!==prev) failedPosters.delete(id);
   const nowTurn = performance.now();
   quick = !reset && nowTurn - lastTurn < 155;
   turnGap=quick ? clamp(turnGap*.45+(nowTurn-lastTurn)*.55,16,125) : 45;
@@ -2354,6 +2639,7 @@ function magnify(n, clientX, clientY) {
 // zoom on the rest of the page without intercepting native video controls.
 let deskPan=null;
 const deskPaper=$("paper");
+click("retryPage",()=>go(meta.page,true));
 function overMedia(e) {
   return e.composedPath().some(n=>n.matches?.("video,audio,button,[data-media-toggle],[data-slide],[data-external-link]"));
 }
@@ -3716,7 +4002,7 @@ async function clearDocs() {
 }
 function downloadWindows() {
   const link = document.createElement("a");
-  link.download = "Eliune-0.5.2-x64.exe";
+  link.download = "Eliune-0.5.3-x64.exe";
   link.href = "./" + link.download;
   document.body.appendChild(link);
   link.click();
@@ -4722,7 +5008,7 @@ function help() {
 <h3>PowerPoint</h3><p>直接打开 PPTX、PPT、PPSX 或 PPS 文件可读取演讲者备注。预览时 GIF 自动播放，点击视频封面即可播放。点击「动画」或按空格逐步预览本页动画，Shift + 空格回退，方向键直接翻页。放映时用空格或方向键逐步播放和回退。放映选项中可检查动画、切换和计时。原稿动画和媒体可能与 PowerPoint 有差异。需要固定版式时，同时打开对应的 PDF 和 PowerPoint，使用 PDF 画面和原备注。仅 PPTX 支持将讲稿作为纯文本写回副本，保留原始页序。</p>
 <h3>准备讲稿</h3><p>在工作台直接粘贴，或点「导入讲稿」。第1页、【第二页】、P.3、Slide 04 等标记对应 PDF 原始页码。也可以用单独一行的 --- 分页，或按同级标题、空行拆分并指定起始页。没有分页的文字默认放入当前页。导入后可在讲稿选项里撤销。可在标题下用 &lt;!-- duration: 30 --&gt; 设定秒数。Beamer 逐步显示的每一帧按实际 PDF 页面处理。拖动缩略图调整顺序，点击缩略图菜单隐藏页面。</p>
 <h3>放映与排练</h3><p>先启用扩展桌面，允许弹出窗口，把观众窗口移到投影屏并点击全屏，再回到主屏确认。观众窗口双击可重新进入全屏。无投影时，点「排练」或按 R。拖动课件与讲稿之间的空隙可调整宽度，双击空隙恢复。按 F 隐藏或恢复讲稿和缩略图。</p>
-<div class="helpkeys"><span>上一页 / 下一页</span><kbd>← → · PgUp PgDn</kbd><span>从当前页放映</span><kbd>Ctrl / ⌘ Enter</kbd><span>画笔 / 荧光笔 / 橡皮 / 选择</span><kbd>P / H / E / V</kbd><span>激光笔 / 黑屏 / 页面总览</span><kbd>L / B / G</kbd><span>退出放映</span><kbd>Esc</kbd><span>导出讲稿</span><kbd>Ctrl / ⌘ S</kbd></div><p>课件、笔迹和讲稿保存在此浏览器。更换设备前请导出完整项目，Markdown 仅包含讲稿与时长。使用「复制本页」旁的菜单可复制整份讲稿或自定义 AI 提示词。</p><p>Eliune 0.5.2 · PDF.js · KaTeX · Marked · DOMPurify · Lucide · Web-PPT · fflate</p>`,
+<div class="helpkeys"><span>上一页 / 下一页</span><kbd>← → · PgUp PgDn</kbd><span>从当前页放映</span><kbd>Ctrl / ⌘ Enter</kbd><span>画笔 / 荧光笔 / 橡皮 / 选择</span><kbd>P / H / E / V</kbd><span>激光笔 / 黑屏 / 页面总览</span><kbd>L / B / G</kbd><span>退出放映</span><kbd>Esc</kbd><span>导出讲稿</span><kbd>Ctrl / ⌘ S</kbd></div><p>课件、笔迹和讲稿保存在此浏览器。更换设备前请导出完整项目，Markdown 仅包含讲稿与时长。使用「复制本页」旁的菜单可复制整份讲稿或自定义 AI 提示词。</p><p>Eliune 0.5.3 · PDF.js · PDFium · KaTeX · Marked · DOMPurify · Lucide · Web-PPT · fflate</p>`,
     [
       [
         "查看许可",

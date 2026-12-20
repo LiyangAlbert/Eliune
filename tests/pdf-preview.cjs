@@ -53,8 +53,131 @@ function fixture() {
     timers.delete(entry[0]);
     entry[1].fn();
   }
-  return {s,paints,tile,fire};
+  return {s,paints,tile,fire,timers};
 }
+
+function navigationFixture() {
+  const f=fixture(), {s}=f;
+  const previews=[];
+  const paper={classList:{add(){},remove(){}}};
+  Object.assign(s,{
+    renderNo:1, deskPlayer:null, player:null, lastGood:null, moved:1, resolution:()=>1600,
+    $:id=>id==='paper' ? paper : {open:false},
+    placePreview(id,img) {
+      previews.push([id,img]);
+      s.renderedID=id;
+      s.baseImage=img;
+    },
+    renderTarget(n,id){return s.imageFor(id,s.resolution());},
+  });
+  vm.runInContext(section('function render(navigate=', 'function cancelRaster('),s);
+  s.meta.page=s.renderedID=27;
+  return {...f,previews};
+}
+
+test('selecting a PDF page promotes its in-flight preview before starting a single full paint',async()=>{
+  const {s,paints,tile,previews}=navigationFixture();
+  const tile28=tile(28);
+  s.runThumbs();
+  assert.ok(paints[0].small);
+  s.meta.page=28;
+  const full=s.render(true);
+  assert.equal(s.imageFor(28,1600),full);
+  await drain();
+  assert.ok(!paints[0].cancelled);
+  assert.equal(paints.length,1);
+  const preview=frame();
+  paints[0].resolve(preview);
+  await drain();
+  assert.deepEqual(previews,[[28,preview]]);
+  assert.equal(tile28.image,preview);
+  assert.ok(!tile28.flags.has('waiting'));
+  assert.deepEqual(paints.map(p=>[p.id,p.small]),[[28,true],[28,false]]);
+  const img=frame(1600);
+  paints[1].resolve(img);
+  assert.equal(await full,img);
+  assert.equal(s.cache.get(28),img);
+});
+
+test('an adjacent preview may fill its own tile without replacing the current page',async()=>{
+  const {s,paints,tile,previews}=navigationFixture();
+  const behind=tile(28);
+  s.runThumbs();
+  s.meta.page=29;
+  const full=s.render(true);
+  const preview=frame();
+  paints[0].resolve(preview);
+  await drain();
+  assert.equal(behind.image,preview);
+  assert.deepEqual(previews,[]);
+  const img=frame(1600);
+  paints[1].resolve(img);
+  assert.equal(await full,img);
+});
+
+test('jumping away cancels a deferred upgrade and ignores its late PDF preview',async()=>{
+  const {s,paints,tile,previews}=navigationFixture();
+  tile(28);
+  s.runThumbs();
+  s.meta.page=28;
+  const old=s.render(true);
+  s.meta.page=38;
+  const active=s.render(true);
+  assert.ok(paints[0].cancelled);
+  paints[0].resolve(frame());
+  await drain();
+  assert.deepEqual(previews,[]);
+  assert.deepEqual(paints.map(p=>[p.id,p.small]),[[28,true],[38,false]]);
+  assert.equal(await old,null);
+  const img=frame(1600);
+  paints[1].resolve(img);
+  assert.equal(await active,img);
+  assert.equal(s.cache.get(38),img);
+});
+
+test('a failed or stalled thumbnail releases the waiting full paint',async()=>{
+  for (const failure of ['rejection','timeout']) {
+    const {s,paints,tile,previews,fire}=navigationFixture();
+    tile(28);
+    s.runThumbs();
+    s.meta.page=28;
+    const full=s.render(true);
+    if (failure==='timeout') fire(8500);
+    else paints[0].reject(Error('thumbnail failed'));
+    await drain();
+    assert.deepEqual(paints.map(p=>[p.id,p.small]),[[28,true],[28,false]]);
+    const img=frame(1600);
+    paints[1].resolve(img);
+    assert.equal(await full,img);
+    paints[0].resolve(frame());
+    await drain();
+    assert.deepEqual(previews,[]);
+    assert.equal(s.cache.get(28),img);
+    assert.equal(s.thumbWork.size,0);
+  }
+});
+
+test('a burst ending with every predicted PDF page cached still repairs visible gaps',async()=>{
+  const {s,paints,tile,timers,fire}=fixture();
+  s.meta.page=s.renderedID=28;
+  s.quick=true;
+  s.lastTurn=90;
+  s.moved=1;
+  const missed=tile(26);
+  for (let id=29;id<=36;id++) s.thumbCache.set(id,frame());
+  s.runThumbs();
+  assert.equal(paints.length,0);
+  const [wake]=timers.values();
+  assert.ok(wake && wake.ms>0 && wake.ms<250,'recheck once after the burst');
+  s.performance.now=()=>350;
+  fire(wake.ms);
+  assert.deepEqual(paints.map(p=>p.id),[26]);
+  const img=frame();
+  paints[0].resolve(img);
+  await drain();
+  assert.equal(missed.image,img);
+  assert.ok(!missed.flags.has('waiting'));
+});
 
 test('only the mounted PDF paints while its file write is pending',async()=>{
   const {s,paints,tile}=fixture();

@@ -250,3 +250,45 @@ test('rapid turns after decoder failure share exactly one replacement owned by t
   assert.equal(next.closes,0);
   assert.equal(old.closes,1);
 });
+
+test('an advancing render may cross the old deadline, but a subsequent stall still triggers recovery',async()=>{
+  for (const show of [false,true]) {
+    const {s,tasks,expire}=fixture();
+    s.show=show;
+    s.moved=0;
+    const result=s.paintTarget(1,1,1920);
+    await tick();
+    const job=s.jobs.values().next().value;
+    job.progress=3;
+    await expire();
+    assert.equal(tasks[0].cancels,0);
+    job.progress++;
+    await expire();
+    assert.equal(tasks[0].cancels,0);
+    await expire();
+    assert.equal(tasks[0].cancels,1);
+    tasks[1].resolve();
+    assert.equal(await result,true);
+    assert.equal(s.baseImage.width,1280);
+  }
+});
+test('a promoted preview has its own progress and the total number of renewals is bounded',()=>{
+  const {s}=fixture();
+  const poster={progress:12},job={poster},watch=s.paintWatch(job,2);
+  assert.ok(watch());
+  job.progress=poster.progress+1;
+  job.poster=null;
+  assert.ok(watch());
+  job.progress++;
+  assert.equal(watch(),false);
+});
+test('failed editor draws hide the stale page and expose a retry for the actual page number',()=>{
+  const {s}=fixture();
+  const visible=new Set(),paper={classList:{add:f=>visible.add(f),remove:f=>visible.delete(f)}},button={};
+  s.$=id=>id==='paper'?paper:button;
+  s.show=false;
+  s.failedPage(s.renderNo,1,Error('bad'));
+  assert.ok(visible.has('unpainted'));
+  assert.match(button.textContent,/1/);
+  assert.ok(s.failedPosters.has(1));
+});

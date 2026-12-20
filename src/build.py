@@ -11,8 +11,10 @@ def build_pdf_worker(pd,assets):
     # its decoder untouched until the corresponding tests are reviewed.
     worker=(pd/'legacy/build/pdf.worker.min.mjs').read_text()
     hook='async#ue(e,t){const r=await this.image.getTransferableImage();'
+    start='async createImageData(e=!1,t=!1){const r=this.drawWidth,a=this.drawHeight,'
     if (json.loads((pd/'package.json').read_text())['version']=='5.4.624'
-            and worker.count(hook)==1):
+            and worker.count(hook)==1 and worker.count(start)==1):
+        worker=worker.replace(start,start[:-1]+';if(t&&!e&&r*a>12000000){const b=await eliuneJpegBitmap(this,r,a,true);if(b)return{data:null,width:b.width,height:b.height,bitmap:b,interpolate:this.interpolate}}const ')
         worker=worker.replace(hook,hook[:-1]+'||await eliuneJpegBitmap(this,e,t);')
         worker+='\n'+(root/'pdf-jpeg.js').read_text()
     else:
@@ -34,7 +36,7 @@ def build():
     print('Icons:',len(syms))
     light=''.join(js((dep/x).read_text()) for x in ['marked/lib/marked.umd.js','dompurify/dist/purify.min.js'])
     scripts=light+js((kd/'katex.min.js').read_text())
-    cr='\n\n'.join(str(f.relative_to(dep))+'\n'+f.read_text(errors='replace') for f in [dep/'marked/LICENSE.md',dep/'dompurify/LICENSE',dep/'lucide-static/LICENSE',kd.parent/'LICENSE',pd/'LICENSE',dep/'@web-ppt/core/LICENSE',dep/'@web-ppt/viewer-core/LICENSE',dep/'fflate/LICENSE',*pd.glob('*/LICENSE*')])
+    cr='\n\n'.join(str(f.relative_to(dep))+'\n'+f.read_text(errors='replace') for f in [dep/'marked/LICENSE.md',dep/'dompurify/LICENSE',dep/'lucide-static/LICENSE',kd.parent/'LICENSE',pd/'LICENSE',dep/'@web-ppt/core/LICENSE',dep/'@web-ppt/viewer-core/LICENSE',dep/'fflate/LICENSE',dep/'@embedpdf/pdfium/LICENSE',dep/'@embedpdf/pdfium/LICENSE.pdfium',*pd.glob('*/LICENSE*')])
     orpheus=json.loads((root/'orpheus/slides.json').read_text())
     prior_notes=json.loads((root/'orpheus/notes-026.json').read_text())
     notes_028=json.loads((root/'orpheus/notes-028.json').read_text())
@@ -56,13 +58,15 @@ def build():
     subprocess.run(['node',str(root/'pack-ppt.cjs'),
                     str(dep/'esbuild'),json.dumps(options)],check=True)
     build_pdf_worker(pd,assets)
-    offline=data+define('pptModule',b64(power))+define('sampleImages',list(map(uri,samples)))+define('legacyImages',list(map(uri,legacy)))+define('pdfModules',[b64(assets/'pdf.js'),b64(assets/'pdf.worker.js')])+define('fontData',fonts)
+    native=assets/'pdf-native.js'
+    subprocess.run(['node',str(root/'pack-native.cjs'),str(dep),str(root/'pdf-native.js'),str(native)],check=True)
+    offline=data+define('nativeModule',native.read_text().replace('</script','<\\/script'))+define('pptModule',b64(power))+define('sampleImages',list(map(uri,samples)))+define('legacyImages',list(map(uri,legacy)))+define('pdfModules',[b64(assets/'pdf.js'),b64(assets/'pdf.worker.js')])+define('fontData',fonts)
     portable=html.replace('@@KATEXCSS@@',css).replace('@@SCRIPTS@@',scripts+js(offline)+js(app))
     (dist/'Eliune.html').write_text(portable)
     for f in files:shutil.copyfile(f,assets/f.name)
     for f in legacy:shutil.copyfile(f,assets/f.name)
     for f in samples[1:]:shutil.copyfile(f,assets/('orpheus-mist-'+f.name))
-    online=data+define('sampleImages',[uri(samples[0])]+['./engine/orpheus-mist-'+f.name for f in samples[1:]])+define('legacyImages',['./engine/'+f.name for f in legacy])+'const pdfModules=null, fontData=null, pptModule=null;'
+    online=data+define('sampleImages',[uri(samples[0])]+['./engine/orpheus-mist-'+f.name for f in samples[1:]])+define('legacyImages',['./engine/'+f.name for f in legacy])+'const pdfModules=null, fontData=null, pptModule=null, nativeModule=null;'
     (assets/'formula.css').write_text(css)
     shutil.copyfile(kd/'katex.min.js',assets/'formula.js')
     shell=html.replace("img-src data:", "img-src 'self' data:").replace('@@KATEXCSS@@','').replace("script-src 'unsafe-inline'", "script-src 'self' 'unsafe-inline'").replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'").replace("worker-src blob:", "worker-src 'self' blob:")

@@ -98,3 +98,45 @@ test('busy decoders leave further images on the original path',async()=>{
   await Promise.all(jobs);
   assert.equal((await decode(page())).width,640);
 });
+function poster(w,h) {
+  const data=parts();
+  data[2].splice(5,4,h>>8,h&255,w>>8,w&255);
+  return data;
+}
+test('oversized JFIF photos use a bounded decoder output and ignore EXIF orientation without changing the source',async()=>{
+  const {page,env}=fixture();
+  const width=9386,height=5151;
+  const data=poster(width,height), expected=encoded(data);
+  data.splice(2,0,[255,225,0,10,69,120,105,102,0,0,13,27]);
+  const p=Object.assign(page(),{width,height});
+  p.image.bytes=encoded(data);
+  const original=p.image.bytes.slice();
+  let input,options;
+  env.createImageBitmap=async(blob,settings)=>{
+    input=blob;options=settings;
+    return bit(settings.resizeWidth,settings.resizeHeight);
+  };
+  assert.equal(await env.eliuneJpegBitmap(p,width,height),null);
+  const output=await env.eliuneJpegBitmap(p,width,height,true);
+  assert.ok(output.width<=4096 && output.width>=3840);
+  assert.ok(output.width*output.height<=10000000);
+  assert.ok(Math.abs(output.height-output.width*height/width)<1);
+  assert.equal(options.colorSpaceConversion,'none');
+  assert.deepEqual(new Uint8Array(await input.arrayBuffer()),expected);
+  assert.deepEqual(p.image.bytes,original);
+});
+test('oversized photos keep native PDF handling for unsupported colour, masking, stream or size',async()=>{
+  const {page,env,inputs}=fixture();
+  for (const [w,h,patch] of [[8192,4096,{mask:{}}],[8192,4096,{smask:{}}],
+    [9000,8000,{}],[8192,4096,{colorSpace:{name:'DeviceCMYK'}}],[800,600,{}]]) {
+    const p=Object.assign(page(),{width:w,height:h},patch);
+    p.image.bytes=encoded(poster(w,h));
+    assert.equal(await env.eliuneJpegBitmap(p,w,h,true),null);
+  }
+  const p=Object.assign(page(),{width:8192,height:4096});
+  const tagged=poster(p.width,p.height);
+  tagged.splice(2,0,[255,226,0,4,1,2]);
+  p.image.bytes=encoded(tagged);
+  assert.equal(await env.eliuneJpegBitmap(p,p.width,p.height,true),null);
+  assert.equal(inputs.length,0);
+});

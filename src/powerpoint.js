@@ -733,35 +733,99 @@ async function decodeImage(img,url,job,timeout) {
   }
 }
 
+// createImageBitmap has no abort signal. Stop awaiting it when navigating
+// away and dispose of any late bitmap without drawing it into another slide.
+async function posterBitmap(blob,work) {
+  let timer, expired=false;
+  const stop=new Promise((_,reject)=>{
+    work.task={cancel() {
+      expired=true;
+      reject(Error('Poster cancelled'));
+    }};
+    timer=setTimeout(()=>{
+      expired=true;
+      reject(Error('Poster decode timed out'));
+    },1200);
+  });
+  try {
+    const decoded=createImageBitmap(blob).then(bitmap=>{
+      if (expired) bitmap.close?.();
+      else return bitmap;
+    });
+    return await Promise.race([decoded,stop]);
+  } finally {
+    clearTimeout(timer);
+    work.task=null;
+  }
+}
+
+// A shared poster may be requested by more than one view. Release the
+// decoder only after the last consumer leaves. Never join an aborted load
+// on an immediate jump back to the same page.
+async function waitPoster(entry,job) {
+  if (!entry.abort) return entry.promise;
+  entry.users++;
+  let task;
+  try {
+    if (!job) return await entry.promise;
+    const cancelled=new Promise(resolve=>{
+      job.task=task={cancel() {
+        if (job.task!==task) return;
+        job.cancelled=true;
+        job.task=null;
+        if (!--entry.users) entry.abort?.();
+        resolve('');
+      }};
+    });
+    return await Promise.race([entry.promise,cancelled]);
+  } finally {
+    if (!job || job.task===task) {
+      if (job) job.task=null;
+      entry.users--;
+    }
+  }
+}
+
 // Small previews never inline entire GIFs, video streams or embedded font files.
 // Decode one image frame off the main thread where createImageBitmap is available.
 // A single per-document LRU shares repeated backgrounds and image references.
-async function stillFrame(url, posters, pool) {
+async function stillFrame(url, posters, pool, job) {
   const cached = posters.get(url);
   if (cached) {
     posters.delete(url);
     posters.set(url,cached);
-    return cached.promise;
+    return waitPoster(cached,job);
   }
-  const entry={size:0};
-  const lease=pool.has?.(url) ? new AbortController() : null;
-  const pending = entry.promise = (async()=>{
-    const source=lease ? await pool.load(url,lease.signal) : url;
-    const blob = pool.read?.(source) ?? await (await fetch(source)).blob();
-    if (!/^image\//i.test(blob.type)) return '';
+  const work={}, entry={size:0,users:0};
+  const lease=typeof AbortController==='function' ? new AbortController() : null;
+  entry.abort=()=>{
+    if (posters.get(url)===entry) posters.delete(url);
+    work.cancelled=true;
+    work.task?.cancel();
+    lease?.abort();
+  };
+  entry.promise = (async()=>{
+    const source=pool.has?.(url) ? await pool.load(url,lease?.signal) : url;
+    if (work.cancelled) return '';
+    const blob = pool.read?.(source) ?? await (await fetch(source,{signal:lease?.signal})).blob();
+    if (work.cancelled || !/^image\//i.test(blob.type)) return '';
     // SVG support in createImageBitmap differs between browsers. A small
     // vector image can remain a passive data-URI inside the final SVG.
     if (inThumbnailWorker && blob.type.startsWith('image/svg+xml') && blob.size<524288)
       return new FileReaderSync().readAsDataURL(blob);
     let frame;
     try {
-      frame = await createImageBitmap(blob);
+      frame = await posterBitmap(blob,work);
     } catch (error) {
-      if (inThumbnailWorker) throw error;
+      if (work.cancelled) return '';
+      // This same background may occur on every slide. Route repeats to
+      // the browser's Image fallback without another worker timeout.
+      if (inThumbnailWorker) { entry.localOnly=true; throw error; }
       frame = new Image();
-      try { await decodeImage(frame,source,null,1800); } catch { return ''; }
+      try { if (!await decodeImage(frame,source,work,1800)) return ''; } catch { return ''; }
     }
     try {
+      if (work.cancelled) return '';
       const scale = Math.min(1,512/Math.max(frame.width,frame.height));
       const w = Math.max(1,Math.round(frame.width*scale));
       const h = Math.max(1,Math.round(frame.height*scale));
@@ -778,7 +842,7 @@ async function stillFrame(url, posters, pool) {
       thumb.width=1;
       return data;
     } finally { frame.close?.(); }
-  })().finally(()=>lease?.abort()).then(data=>{
+  })().finally(()=>{ entry.abort=null; lease?.abort(); }).then(data=>{
     // Bound the actual encoded payload too, since a small transparent image
     // can cost much more than a typical photo on the same slide.
     if (posters.get(url)===entry) {
@@ -794,13 +858,13 @@ async function stillFrame(url, posters, pool) {
     }
     return data;
   }).catch(error=>{
-    if (posters.get(url)===entry) posters.delete(url);
+    if (!entry.localOnly && posters.get(url)===entry) posters.delete(url);
     if (!inThumbnailWorker) return '';
     throw error;
   });
   posters.set(url,entry);
   if (posters.size>40) posters.delete(posters.keys().next().value);
-  return pending;
+  return waitPoster(entry,job);
 }
 async function thumbnail(pres,slide,hiddenElements,posters,job,pool) {
   const svg = renderSlideToSvg(pres,slide,{textMode:'svg',media:'badge',hiddenElements,includeNotes:false});
@@ -808,7 +872,7 @@ async function thumbnail(pres,slide,hiddenElements,posters,job,pool) {
   const assets=new Map();
   for (const [, ,src] of svg.matchAll(re)) {
     if (job?.cancelled) return null;
-    if (!assets.has(src)) assets.set(src,await stillFrame(src,posters,pool));
+    if (!assets.has(src)) assets.set(src,await stillFrame(src,posters,pool,job));
   }
   if (job?.cancelled) return null;
   return svg.replace(re,(_,prefix,key)=>prefix+assets.get(key)+'"');
@@ -827,7 +891,7 @@ async function raster(pres, slide, width, posters, job, pool) {
   if (job?.cancelled) return null;
   const data = small
     ? await thumbnail(pres,slide,hidden,posters,job,pool)
-    : await pool.images(slide,()=>job?.cancelled ? null : slideToSvgFile(pres,slide,hidden));
+    : await pool.images(slide,()=>job?.cancelled ? null : slideToSvgFile(pres,slide,hidden),job);
   return rasterSvg(pres,width,data,job);
 }
 async function rasterSvg(pres,width,data,job) {
@@ -973,7 +1037,10 @@ if (inThumbnailWorker) {
       return;
     }
     if (data.cancel) {
-      if (current?.seq===data.cancel) current.cancelled=true;
+      if (current?.seq===data.cancel) {
+        current.cancelled=true;
+        current.task?.cancel();
+      }
       return;
     }
     const {id,seq} = data;
@@ -1199,6 +1266,7 @@ export async function openDeck(file, notesOnly = false, buffer = null) {
         if (closed) return;
         closed=true;
         background?.close();
+        for (const poster of posters.values()) poster.abort?.();
         templates.clear(); posters.clear(); pool.dispose(); pres.dispose?.();
         raw=file=info=null;
       },

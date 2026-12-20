@@ -186,7 +186,8 @@ export function mediaPool(raw,file,reader,indexed) {
     load,
     // slideToSvgFile captures the markup synchronously and then inlines the
     // images. Restore tokens immediately so other views can lease them too.
-    async images(root,render) {
+    async images(root,render,job) {
+      if (job?.cancelled) return null;
       if (!pending.size) return render();
       const seen=new WeakSet(), changes=[], controller=new AbortController();
       function visit(obj) {
@@ -199,8 +200,17 @@ export function mediaPool(raw,file,reader,indexed) {
         }
       }
       visit(root);
+      // Stop inflating discarded static pages on a rapid jump. The same
+      // image may still be leased by the live or audience view.
+      const task={cancel() {
+        if (job.task!==task) return;
+        job.cancelled=true;
+        controller.abort();
+      }};
+      if (job) job.task=task;
       try {
         const values=await Promise.all(changes.map(item=>load(item.value,controller.signal)));
+        if (job?.cancelled) return null;
         let result;
         try {
           changes.forEach(({obj,key},i)=>{obj[key]=values[i];});
@@ -209,7 +219,13 @@ export function mediaPool(raw,file,reader,indexed) {
           for (const {obj,key,value} of changes) obj[key]=value;
         }
         return await result;
-      } finally { controller.abort(); }
+      } catch (error) {
+        if (!job?.cancelled) throw error;
+        return null;
+      } finally {
+        if (job?.task===task) job.task=null;
+        controller.abort();
+      }
     },
     dispose() {
       if (closed) return;

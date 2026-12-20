@@ -169,7 +169,7 @@ test('cold starts overlap both downloads and keep one borrowed port until the fi
   const a=f.ctx.lib(),b=f.ctx.openPDF(f.file);
   assert.deepEqual(imports,['./engine/pdf.js']);
   assert.equal(ports.length,1);
-  assert.equal(ports[0].url,'https://example.org/Eliune/engine/pdf.worker.js?v=052');
+  assert.equal(ports[0].url,'https://example.org/Eliune/engine/pdf.worker.js?v=053');
   assert.equal(ports[0].type,'module');
   ports[0].ready();
   await tick();

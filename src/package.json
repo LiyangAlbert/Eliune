@@ -1,8 +1,9 @@
 {
   "name": "eliune",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "dependencies": {
+    "@embedpdf/pdfium": "2.15.1",
     "@web-ppt/core": "0.8.0",
     "@web-ppt/viewer-core": "0.8.0",
     "dompurify": "^3.3.3",
